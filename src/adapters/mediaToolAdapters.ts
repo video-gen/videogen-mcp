@@ -81,6 +81,7 @@ export function toGenerateVideoClipRequest(
     ...(input.prompt != null && { prompt: input.prompt }),
     ...(input.startFrameFileId != null && { startFrameFileId: input.startFrameFileId }),
     ...(input.imageFileIds != null && { imageFileIds: input.imageFileIds }),
+    ...(input.entityIds != null && { entityIds: input.entityIds }),
     ...(input.videoFileIds != null && { videoFileIds: input.videoFileIds }),
     ...(input.audioFileIds != null && { audioFileIds: input.audioFileIds }),
     ...(input.spokenDialogue != null && { spokenDialogue: input.spokenDialogue }),
@@ -129,6 +130,7 @@ export function toGenerateMotionGraphicRequest(
     ...(input.entityIds != null && { entityIds: input.entityIds }),
     ...(input.durationSeconds != null && { durationSeconds: input.durationSeconds }),
     ...(input.aspectRatio != null && { aspectRatio: input.aspectRatio }),
+    ...(input.quality != null && { quality: input.quality }),
     transparentBackground: input.transparentBackground ?? true,
     ...(input.subToolModes != null && {
       subToolModes: {

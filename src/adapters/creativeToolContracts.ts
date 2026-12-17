@@ -71,7 +71,7 @@ const actorEntityIdSchema = z
   .string()
   .optional()
   .describe(
-    "Id of an ACTOR entity (vg_enti_...) with an image reference. When set, narration is delivered by that actor avatar.",
+    "Id of an ACTOR entity (vg_enti_...) from list_entities or create_entity. Built-in catalog actors (isBuiltIn: true) are ready to use directly even when references is empty; custom actors need an attached image reference. When set, narration is delivered by that actor avatar.",
   );
 
 const autoExportSchema = z
@@ -160,24 +160,24 @@ const storyboardSceneSchema = z.object({
     .number()
     .int()
     .min(1)
-    .max(15)
+    .max(30)
     .nullable()
     .optional()
     .describe("Requested scene playback duration in seconds."),
   actorEntityIds: optionalEntityIdListSchema({
     description:
-      "Ids of ACTOR entities (vg_enti_...) to feature in this scene. Each entity's reference images are used so the same characters appear. Create the entity and add_entity_reference first.",
+      "Ids of ACTOR entities (vg_enti_...) to feature in this scene. Built-in catalog actors (isBuiltIn: true) work directly even when references is empty; for custom actors, call create_entity and add_entity_reference first.",
   }),
   productEntityIds: optionalEntityIdListSchema({
     description:
-      "Ids of PRODUCT entities (vg_enti_...) whose reference images should appear in this scene. Create the entity and add_entity_reference first.",
+      "Ids of PRODUCT entities (vg_enti_...) to feature in this scene. Built-in catalog products (isBuiltIn: true) work directly even when references is empty; for custom products, call create_entity and add_entity_reference first.",
   }),
   visualStyleEntityId: z
     .string()
     .nullable()
     .optional()
     .describe(
-      "Id of a VISUAL_STYLE entity (vg_enti_...) whose reference images guide this scene's look.",
+      "Id of a VISUAL_STYLE entity (vg_enti_...) that guides this scene's look. Built-in visual styles (isBuiltIn: true) work directly even when references is empty.",
     ),
 });
 
@@ -209,7 +209,12 @@ export const storyboardToVideoInputSchema = z.object({
 });
 
 export const promptToVideoClipInputSchema = z.object({
-  prompt: z.string().min(1).describe("Description of the short video clip."),
+  prompt: z
+    .string()
+    .min(1)
+    .describe(
+      "The whole video in plain language: subject, action, setting, style, any spoken lines, and any on-screen text. Put exact spoken words in spokenDialogue when you want verbatim speech.",
+    ),
   imageFileIds: z
     .array(z.string())
     .max(4)
@@ -217,13 +222,39 @@ export const promptToVideoClipInputSchema = z.object({
     .describe(
       "Reference images to guide the generated appearance. Use fileId values from upload_file, get_file, or list_files.",
     ),
+  entityIds: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "Actor, product, or visual-style entity ids (vg_enti_...) from list_entities or create_entity. Built-in catalog entities (isBuiltIn: true) are ready to use directly even when references is empty; custom entities use their attached references.",
+    ),
+  spokenDialogue: z
+    .string()
+    .optional()
+    .describe(
+      "Optional exact words to speak as native speech (supported on every quality tier: LOW, STANDARD, HIGH, MAX). When omitted, speech is inferred from prompt if the prompt describes someone speaking.",
+    ),
+  voiceDescription: z
+    .string()
+    .optional()
+    .describe(
+      "Optional natural-language voice description for native speech (e.g. 'Warm, energetic young woman's voice'). Best-effort guidance — named catalog voiceId values are not accepted here. When omitted, an attached ACTOR entity's voice or speaker cues in prompt are used.",
+    ),
+  generationMode: z
+    .enum(["AUTO", "SINGLE_CLIP", "SEQUENCE_OF_CLIPS", "FREEFORM_COMPOSITION"])
+    .optional()
+    .describe(
+      "Leave unset (AUTO) unless the user asks for a specific format. SINGLE_CLIP is one continuous shot, SEQUENCE_OF_CLIPS cuts several shots together, FREEFORM_COMPOSITION animates designed text and graphics with footage.",
+    ),
   durationSeconds: z
     .number()
     .int()
     .min(1)
-    .max(30)
+    .max(120)
     .optional()
-    .describe("Requested clip playback duration in seconds."),
+    .describe(
+      "Requested video length in seconds. Omit to fit the prompt. SINGLE_CLIP is limited to the quality's clip range.",
+    ),
   aspectRatio: creativeAspectRatioSchema.optional(),
   quality: videoQualitySchema.optional(),
   autoExport: autoExportSchema,
@@ -329,7 +360,7 @@ export const generateImageInputSchema = z.object({
     .array(z.string())
     .optional()
     .describe(
-      "Actor, product, or visual-style references for consistent identity and appearance. Use entityId values from list_entities or create_entity, with reference files attached.",
+      "Actor, product, or visual-style entity ids (vg_enti_...) from list_entities or create_entity. Built-in catalog entities (isBuiltIn: true) work directly even when references is empty; custom entities use their attached reference files.",
     ),
   aspectRatio: creativeAspectRatioSchema.optional(),
   quality: imageQualitySchema.optional(),
@@ -354,6 +385,12 @@ export const generateVideoClipInputSchema = z
       .describe(
         "Reference images to guide the generated appearance. Use fileId values from upload_file, get_file, or list_files. Can be combined with videoFileIds at every quality.",
       ),
+    entityIds: z
+      .array(z.string())
+      .optional()
+      .describe(
+        "Actor, product, or visual-style entity ids (vg_enti_...) from list_entities or create_entity. Built-in catalog entities (isBuiltIn: true) work directly even when references is empty; custom entities use their attached references.",
+      ),
     videoFileIds: z
       .array(z.string())
       .optional()
@@ -370,13 +407,13 @@ export const generateVideoClipInputSchema = z
       .string()
       .optional()
       .describe(
-        "Exact line the subject should speak as native lip-synced speech. The model synthesizes the voice from this text.",
+        "Exact line the subject should speak as native lip-synced speech (supported on every quality tier: LOW, STANDARD, HIGH, MAX). The model synthesizes the voice from this text.",
       ),
     voiceDescription: z
       .string()
       .optional()
       .describe(
-        "Natural-language description of the voice that speaks spokenDialogue. Used when spokenDialogue is set.",
+        "Optional natural-language voice description for spokenDialogue (e.g. 'Warm, confident young woman's voice'). Best-effort guidance — named catalog voiceId values are not accepted here. When omitted, an attached ACTOR entity's voice or a clear natural voice is used.",
       ),
     generateAudio: z
       .boolean()
@@ -489,17 +526,23 @@ export const generateMotionGraphicInputSchema = z.object({
     .array(z.string())
     .optional()
     .describe(
-      "Actor, product, or visual-style references. Use entityId values from list_entities or create_entity, with reference files attached.",
+      "Actor, product, or visual-style entity ids (vg_enti_...) from list_entities or create_entity. Built-in catalog entities (isBuiltIn: true) work directly even when references is empty; custom entities use their attached references.",
     ),
   durationSeconds: z
     .number()
     .int()
     .min(1)
-    .max(300)
+    .max(600)
     .nullable()
     .optional()
     .describe("Requested motion-graphic playback duration in seconds."),
   aspectRatio: creativeAspectRatioSchema.optional(),
+  quality: z
+    .enum(["LOW", "STANDARD", "HIGH", "MAX"])
+    .optional()
+    .describe(
+      "Motion graphic quality. Higher tiers plan and write the animation for longer and cost more credits. Omit to use STANDARD.",
+    ),
   transparentBackground: z
     .boolean()
     .default(true)
@@ -539,7 +582,7 @@ export const generateAvatarInputSchema = z.object({
   actorEntityId: z
     .string()
     .describe(
-      "Id of a built-in stock actor or an ACTOR entity (vg_enti_...) with an image reference.",
+      "Id of an ACTOR entity (vg_enti_...) from list_entities or create_entity. Built-in catalog actors (isBuiltIn: true) are ready to use directly even when references is empty; custom actors need an attached image reference.",
     ),
   avatarQuality: avatarQualitySchema.optional(),
   audioFileId: z

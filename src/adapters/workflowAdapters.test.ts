@@ -71,11 +71,19 @@ void describe("workflow MCP adapters", () => {
     assert.deepEqual(
       toPromptToVideoClipRequest({
         prompt: "Lip tint rotating on a pedestal.",
+        entityIds: ["vg_enti_actor", "vg_enti_product"],
+        spokenDialogue: "Meet your new everyday lip tint.",
+        voiceDescription: "Warm, confident young woman's voice",
+        generationMode: "SEQUENCE_OF_CLIPS",
         aspectRatio: { width: 1, height: 1 },
         durationSeconds: 5,
       }),
       {
         prompt: "Lip tint rotating on a pedestal.",
+        entityIds: ["vg_enti_actor", "vg_enti_product"],
+        spokenDialogue: "Meet your new everyday lip tint.",
+        voiceDescription: "Warm, confident young woman's voice",
+        generationMode: "SEQUENCE_OF_CLIPS",
         aspectRatio: { width: 1, height: 1 },
         durationSeconds: 5,
         ...mcpWorkflowDefaults,

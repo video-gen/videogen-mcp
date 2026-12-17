@@ -2,6 +2,7 @@ import {
   type McpUpstreamClientId,
   getMcpUpstreamClientId,
 } from "./mcpUpstreamClientId";
+import { getIsChatgptMcpPath, getIsClaudeMcpPath } from "./oauthProtectedResource";
 
 /**
  * Resolves which `X-VideoGen-Client` value the hosted MCP server should stamp on
@@ -9,10 +10,11 @@ import {
  *
  * Priority:
  * 1. ChatGPT Apps path (`/mcp/chatgpt`) → always `chatgpt`
- * 2. Incoming `X-VideoGen-Client` request header (from the host's MCP config)
- * 3. `vg_client` query param on the MCP URL (for hosts that only accept a URL,
- *    e.g. Claude custom connectors)
- * 4. Default `mcp`
+ * 2. Claude Connector path (`/mcp/claude`) → always `claude`
+ * 3. Incoming `X-VideoGen-Client` request header (from the host's MCP config)
+ * 4. `vg_client` query param on the MCP URL (for hosts that only accept a URL,
+ *    e.g. Claude custom connectors on `/mcp`)
+ * 5. Default `mcp`
  *
  * Unknown / blank header or `vg_client` values are ignored (never throw); we fall
  * through to the next priority and finally default to `mcp`.
@@ -30,8 +32,12 @@ export const resolveMcpUpstreamClientId = ({
   requestUrl: string;
   requestHeaders: { [header: string]: string | string[] | undefined };
 }): McpUpstreamClientId => {
-  if (mcpPath === "/mcp/chatgpt") {
+  if (getIsChatgptMcpPath(mcpPath)) {
     return "chatgpt";
+  }
+
+  if (getIsClaudeMcpPath(mcpPath)) {
+    return "claude";
   }
 
   const rawHeader = requestHeaders[VIDEOGEN_CLIENT_HEADER];

@@ -33,19 +33,25 @@ for (const mode of ["HOSTED", "LOCAL"] satisfies McpExecutionMode[]) {
     try {
       const { tools } = await client.listTools();
       const home = tools.find((tool) => tool.name === "open_home");
+      const threadHome = tools.find((tool) => tool.name === "open_thread_home");
       const { resources } = await client.listResources();
       const resource = resources.find((item) => item.uri === HOME_WIDGET_URI);
       if (mode === "LOCAL") {
         assert.equal(home, undefined);
+        assert.equal(threadHome, undefined);
         assert.equal(resource, undefined);
         return;
       }
       assert.ok(home != null);
+      assert.ok(threadHome != null);
       assert.notEqual(HOME_WIDGET_URI, "ui://widget/videogen-app-v2.html", "The external sign-in protocol requires a fresh widget resource");
       assert.equal(home.annotations?.readOnlyHint, true);
       assert.deepEqual(home._meta?.securitySchemes, [{ type: "noauth" }]);
       assert.deepEqual(home._meta?.ui, { resourceUri: HOME_WIDGET_URI });
       assert.deepEqual(home._meta?.["openai/ui"], { entrypoints: [{ type: "global" }] });
+      assert.deepEqual(threadHome._meta?.["openai/ui"], { entrypoints: [{ type: "thread" }] });
+      assert.deepEqual(threadHome._meta?.ui, { resourceUri: HOME_WIDGET_URI });
+      assert.deepEqual(threadHome._meta?.securitySchemes, [{ type: "noauth" }]);
       assert.equal(resource?.mimeType, WIDGET_MIME_TYPE);
       const homeHtml = await client.readResource({ uri: HOME_WIDGET_URI });
       const html = homeHtml.contents[0];
@@ -87,6 +93,11 @@ for (const mode of ["HOSTED", "LOCAL"] satisfies McpExecutionMode[]) {
       );
       assert.ok("appUrl" in result.structuredContent);
       assert.equal(typeof result.structuredContent.appUrl, "string");
+      const threadResult = await client.callTool({
+        name: "open_thread_home",
+        arguments: {},
+      });
+      assert.notEqual(threadResult.isError, true);
     } finally {
       await client.close();
       await server.close();

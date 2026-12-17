@@ -59,6 +59,36 @@ void test("HOSTED server registers the open_uploader tool linked to the widget r
       resources.some((resource) => resource.uri === UPLOAD_WIDGET_URI),
       "the widget UI resource should be listed on HOSTED",
     );
+    const resource = await client.readResource({ uri: UPLOAD_WIDGET_URI });
+    const policy = z.object({
+      ui: z.object({ csp: z.object({
+        connectDomains: z.array(z.string()),
+        resourceDomains: z.array(z.string()),
+      }) }),
+      "openai/widgetCSP": z.object({
+        connect_domains: z.array(z.string()),
+        resource_domains: z.array(z.string()),
+        redirect_domains: z.array(z.string()),
+      }),
+    }).parse(resource.contents[0]?._meta);
+    assert.deepEqual(policy.ui.csp.resourceDomains, []);
+    assert.deepEqual(policy["openai/widgetCSP"].resource_domains, []);
+    assert.deepEqual(policy["openai/widgetCSP"].redirect_domains, []);
+    assert.deepEqual(
+      policy.ui.csp.connectDomains,
+      policy["openai/widgetCSP"].connect_domains,
+    );
+    for (const url of [
+      "https://account.r2.cloudflarestorage.com/bucket/file",
+      "https://files.oaiusercontent.com/attachment",
+      "https://oaiusercontent.com/attachment",
+    ]) {
+      const { origin, hostname } = new URL(url);
+      assert.ok(policy.ui.csp.connectDomains.some((domain) =>
+        domain === origin || (domain.startsWith("https://*.") &&
+          hostname.endsWith(domain.slice("https://*".length))),
+      ));
+    }
   } finally {
     await client.close();
   }
@@ -169,8 +199,12 @@ void test("ChatGPT hides direct upload tools from the model and accepts attached
         ],
       },
     });
-    assert.notEqual(opened.isError, true);
-    assert.deepEqual(opened.structuredContent, { status: "ready" });
+    assert.equal(opened.isError, true);
+    assert.equal(opened.structuredContent, undefined);
+    assert.match(JSON.stringify(opened.content), /import_file/);
+    const devicePicker = await client.callTool({ name: "open_uploader", arguments: {} });
+    assert.notEqual(devicePicker.isError, true);
+    assert.deepEqual(devicePicker.structuredContent, { status: "ready" });
   } finally {
     await client.close();
   }

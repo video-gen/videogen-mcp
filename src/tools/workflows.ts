@@ -43,7 +43,7 @@ export function registerWorkflowTools(
     {
       title: "Script to video",
       description:
-        "Use for script to video: turn a verbatim narration script into an editable video with AI visuals and captions. Fits narrated product demos, marketing explainers, training, and lessons, especially around a minute or longer. Prefer storyboard_to_video for short product ads requiring control over each shot. For avatar narration, pass actorEntityId and optionally avatarQuality. Creates a new project and uses team credits. Returns workflowRunId, projectId, and projectUrl; poll get_workflow_run for progress and downloadUrl after auto-export.",
+        "Use for script to video: turn a verbatim narration script into an editable video with AI visuals and captions. Fits a long script the user wants narrated word for word (well over a minute), such as training or lessons. For a video described as an idea, use prompt_to_video_clip instead. For avatar narration, pass actorEntityId and optionally avatarQuality. Creates a new project and uses team credits. Returns workflowRunId, projectId, and projectUrl; poll get_workflow_run for progress and downloadUrl after auto-export.",
       inputSchema: scriptToVideoInputSchema,
       outputSchema: workflowRunOutputSchema,
       annotations: WRITE_PRIVATE_TOOL_ANNOTATIONS,
@@ -110,7 +110,7 @@ export function registerWorkflowTools(
     {
       title: "Storyboard to video",
       description:
-        "Use for AI video ads, UGC-style product ads, ecommerce product videos, consumer-app launches, or cinematic scenes that need control over each shot. Turn an ordered storyboard into a new editable video project. For product photos, actors, or visual styles, pass productEntityIds, actorEntityIds, or visualStyleEntityId on every scene needing those references (create_entity and add_entity_reference first). Prompt text alone does not attach images; references guide generation without guaranteeing exact reproduction. Uses more team credits than script_to_video: use at most 3 scenes unless the user explicitly requests more. Prefer script_to_video for longer narrated explainers. If no workflow has been selected, explain the tradeoffs and ask before starting. Poll get_workflow_run for progress and downloadUrl after auto-export.",
+        "Use only when the user plans to open the project and edit it scene by scene in VideoGen, or explicitly asks for a storyboard. For any other video from an idea, including ads and product videos, use prompt_to_video_clip, which is faster, cheaper, and plans the shots itself. Turns an ordered storyboard into a new editable video project. For product photos, actors, or visual styles, pass productEntityIds, actorEntityIds, or visualStyleEntityId on every scene needing those references; built-in catalog entities (isBuiltIn: true) work directly even when references is empty, while custom entities need create_entity and add_entity_reference first. Prompt text alone does not attach images; references guide generation without guaranteeing exact reproduction. Credit use scales with scene count: use at most 3 scenes unless the user explicitly requests more. Poll get_workflow_run for progress and downloadUrl after auto-export.",
       inputSchema: storyboardToVideoInputSchema,
       outputSchema: workflowRunOutputSchema,
       annotations: WRITE_PRIVATE_TOOL_ANNOTATIONS,
@@ -133,7 +133,7 @@ export function registerWorkflowTools(
     {
       title: "Prompt to video",
       description:
-        "Use for text to video when the user wants one short AI-generated shot in a new editable project, such as a product teaser or background clip. Use storyboard_to_video for a sequence of planned shots, or generate_video_clip for a standalone media file without a project. Creates a new project and uses team credits. Returns workflowRunId, projectId, and projectUrl; poll get_workflow_run for status and downloadUrl after auto-export.",
+        "Default tool for any video made from an idea: ads, UGC, product videos, social posts, explainers, teasers, and cinematic scenes up to 120 seconds. Describe the whole video in one prompt and leave generationMode unset (AUTO); VideoGen picks one continuous shot, several shots cut together with narration and music, or an animated composition with designed text and graphics. Accepts optional entityIds (built-in or custom actors, products, visual styles), imageFileIds, spokenDialogue, and natural-language voiceDescription. Use generate_video_clip only for a standalone clip file without a project. Creates a new project and uses team credits. Returns workflowRunId, projectId, and projectUrl; poll get_workflow_run for status and downloadUrl after auto-export.",
       inputSchema: promptToVideoClipInputSchema,
       outputSchema: workflowRunOutputSchema,
       annotations: WRITE_PRIVATE_TOOL_ANNOTATIONS,
@@ -156,7 +156,7 @@ export function registerWorkflowTools(
     {
       title: "Video to video",
       description:
-        "Use when the user wants to restyle existing footage from a text prompt while keeping its length and timing. Creates an editable project and uses team credits. Pass videoFileId from an upload or a public videoUrl, which the run imports itself. Restyles up to 120 seconds per run. For captions, transitions, or other supported edits to an existing VideoGen project, use start_video_edits instead. This changes the footage's visual treatment; it does not publish or manage an ad campaign. For external links, prefer import_video_from_url and get_video_url_import first; ask the user to choose any returned selection, then pass its successful fileId as videoFileId. Do not start generation before resolving a multi-video choice.",
+        "Use when the user wants to restyle existing footage from a text prompt while keeping its length and timing. Creates an editable project and uses team credits. Pass videoFileId from an upload or a public videoUrl, which the run imports itself. Restyles up to 120 seconds per run. For captions, transitions, or other supported edits to an existing VideoGen project, use start_video_edits instead. This changes the footage's visual treatment; it does not publish or manage an ad campaign. For external links, prefer import_video_from_url and get_video_url_import first, then pass its successful fileId as videoFileId.",
       inputSchema: videoToVideoInputSchema,
       outputSchema: workflowRunOutputSchema,
       annotations: WRITE_PUBLIC_IMPORT_TOOL_ANNOTATIONS,

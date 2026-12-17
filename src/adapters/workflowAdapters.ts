@@ -165,6 +165,16 @@ export function toPromptToVideoClipRequest(
       : {}),
     ...mcpAutoExportFields({ autoExport: input.autoExport }),
     ...(input.imageFileIds != null && { imageFileIds: input.imageFileIds }),
+    ...(input.entityIds != null && { entityIds: input.entityIds }),
+    ...(input.spokenDialogue != null && {
+      spokenDialogue: input.spokenDialogue,
+    }),
+    ...(input.voiceDescription != null && {
+      voiceDescription: input.voiceDescription,
+    }),
+    ...(input.generationMode != null && {
+      generationMode: input.generationMode,
+    }),
     ...(input.durationSeconds != null && {
       durationSeconds: input.durationSeconds,
     }),

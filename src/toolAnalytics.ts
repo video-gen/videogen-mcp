@@ -73,6 +73,8 @@ export function observeMcpTools(server: McpServer, observe: McpToolAnalyticsObse
   };
 }
 
+export const MCP_TOOL_ANALYTICS_TIMEOUT_MS = 4000;
+
 /** Hosted-only receiver uses existing API authentication, Redis, and PostHog config. */
 export async function sendMcpToolAnalytics({
   baseUrl,
@@ -92,17 +94,31 @@ export async function sendMcpToolAnalytics({
       headers: {
         authorization: `Bearer ${bearerToken}`,
         "content-type": "application/json",
+        "user-agent": `videogen-mcp (${clientName})`,
         "x-videogen-client": clientName,
       },
       body: JSON.stringify(event),
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(MCP_TOOL_ANALYTICS_TIMEOUT_MS),
     });
     await response.body?.cancel();
     if (!response.ok) {
-      process.stderr.write(`[videogen-mcp] Analytics receiver returned HTTP ${response.status}.\n`);
+      process.stdout.write(
+        `${JSON.stringify({
+          severity: "WARNING",
+          service: "videogen-mcp",
+          message: "Analytics receiver returned non-2xx status.",
+          httpStatus: response.status,
+        })}\n`,
+      );
     }
   } catch {
     // Do not log fetch errors: they can contain bearer tokens or request bodies.
-    process.stderr.write("[videogen-mcp] Failed to send tool analytics.\n");
+    process.stdout.write(
+      `${JSON.stringify({
+        severity: "WARNING",
+        service: "videogen-mcp",
+        message: "Failed to send tool analytics.",
+      })}\n`,
+    );
   }
 }

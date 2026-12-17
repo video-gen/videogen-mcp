@@ -677,13 +677,17 @@ const entitySchema = z
     brandConfig: entityBrandConfigSchema.optional(),
     references: z
       .array(entityReferenceSchema)
-      .describe("Attached reference images."),
+      .describe(
+        "User-uploaded reference attachments. Built-in catalog entities (isBuiltIn: true) carry VideoGen's built-in visuals internally and are ready to pass as entity ids even when this array is empty.",
+      ),
     createdAt: z.number().describe("Unix created-at timestamp."),
     updatedAt: z.number().describe("Unix updated-at timestamp."),
     isBuiltIn: z
       .boolean()
       .optional()
-      .describe("True for VideoGen catalog entities that cannot be modified."),
+      .describe(
+        "True for VideoGen built-in catalog entities. Ready to use directly as entity ids even when references is empty; cannot be updated or archived.",
+      ),
   })
   .passthrough()
   .describe(

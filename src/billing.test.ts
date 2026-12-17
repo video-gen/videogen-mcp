@@ -10,17 +10,29 @@ const orderId = "11111111-1111-4111-8111-111111111111";
 const paymentToken = "spt_fake_mcp_transport_test";
 const completion = { orderId, revision: 0, idempotencyKey: "mcp-billing-idempotency-test" };
 
-void test("billing discovery is standard-only and omitted names reject direct ChatGPT calls", async () => {
-  for (const host of ["STANDARD", "CHATGPT_APP"] satisfies Array<"STANDARD" | "CHATGPT_APP">) {
+void test("billing discovery exposes all tools on STANDARD, balance-only on CLAUDE_APP, and none on CHATGPT_APP", async () => {
+  for (const host of ["STANDARD", "CHATGPT_APP", "CLAUDE_APP"] satisfies Array<
+    "STANDARD" | "CHATGPT_APP" | "CLAUDE_APP"
+  >) {
     const server = buildMcpServer(() => assert.fail("Discovery must not access an account"), "HOSTED", null, null, false, host);
     const client = new Client({ name: "billing-discovery-test", version: "1" });
     const [a, b] = InMemoryTransport.createLinkedPair();
     await Promise.all([client.connect(a), server.connect(b)]);
     try {
       const { tools } = await client.listTools();
-      for (const name of BILLING_TOOL_NAMES) assert.equal(tools.some((tool) => tool.name === name), host === "STANDARD", name);
+      for (const name of BILLING_TOOL_NAMES) {
+        const expected =
+          host === "STANDARD" ||
+          (host === "CLAUDE_APP" && name === "get_billing_account");
+        assert.equal(tools.some((tool) => tool.name === name), expected, `${host}:${name}`);
+      }
       if (host === "CHATGPT_APP") {
         for (const name of BILLING_TOOL_NAMES) {
+          const result = await client.callTool({ name, arguments: {} });
+          assert.equal(result.isError, true, name);
+        }
+      } else if (host === "CLAUDE_APP") {
+        for (const name of BILLING_TOOL_NAMES.filter((candidate) => candidate !== "get_billing_account")) {
           const result = await client.callTool({ name, arguments: {} });
           assert.equal(result.isError, true, name);
         }
@@ -40,7 +52,7 @@ void test("completion requires secure metadata and sends one header-only credent
   const requests: { url: string; body: string; token: string | null; authorization: string | null }[] = [];
   context.mock.method(globalThis, "fetch", (input: string | URL | Request, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
-    requests.push({ url: String(input), body: typeof init?.body === "string" ? init.body : "", token: headers.get("Stripe-Shared-Payment-Token"), authorization: headers.get("Authorization") });
+    requests.push({ url: input instanceof Request ? input.url : input.toString(), body: typeof init?.body === "string" ? init.body : "", token: headers.get("Stripe-Shared-Payment-Token"), authorization: headers.get("Authorization") });
     return Promise.resolve(new Response(JSON.stringify({ orderId, state: "paid_pending_fulfillment", revision: 0 }), { status: 200, headers: { "Content-Type": "application/json" } }));
   });
   const api = createVideoGenClientFromToken({ bearerToken: "test-generation-bearer", baseUrl: "https://api.invalid" });

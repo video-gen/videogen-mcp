@@ -104,11 +104,34 @@ function chatgptAppOnlyToolMeta(meta: object | null): {
   };
 }
 
+const getLocalFileReadErrorMessage = (err: unknown): string => {
+  const code =
+    err != null && typeof err === "object" && "code" in err && typeof err.code === "string"
+      ? err.code
+      : null;
+
+  switch (code) {
+    case "ENOENT": {
+      return "File not found at the provided filePath.";
+    }
+    case "EACCES":
+    case "EPERM": {
+      return "Permission denied reading the provided filePath.";
+    }
+    case "EISDIR": {
+      return "The provided filePath is a directory, not a file.";
+    }
+    default: {
+      return "Could not read the file at the provided filePath.";
+    }
+  }
+};
+
 export function registerFileTools(
   server: McpServer,
   getClient: GetVideoGenClient,
   executionMode: McpExecutionMode,
-  { respondSdk, awaitReady, toErrorResult }: McpOperations,
+  { respondSdk, awaitReady }: McpOperations,
   mediaPreviewMeta: typeof MEDIA_PREVIEW_TOOL_META | null,
   hostSurface: McpHostSurface,
 ): void {
@@ -211,7 +234,7 @@ export function registerFileTools(
         })();
 
         if (!read.ok) {
-          return toErrorResult(read.err);
+          return errorResult(getLocalFileReadErrorMessage(read.err));
         }
 
         const displayName =
@@ -234,7 +257,7 @@ export function registerFileTools(
       {
         title: "Upload file",
         description: hideDirectUploadsFromModel
-          ? "Widget-only. A photo attached in ChatGPT is not base64, and a filename does not upload it. Call open_uploader and pass the attachments in files."
+          ? "Widget-only. A photo attached in ChatGPT is not base64, and a filename does not upload it. Use import_file for the selected attachment, then poll get_file_import until succeeded."
           : "Upload a small file (image, logo, or short audio) to VideoGen by passing its base64-encoded contents, and wait until it is processed. Returns the file with its id (vg_file_...) and signed URLs. Use the returned fileId for voiceover_to_video, slideshow_to_video, logos, or B-roll. For large files, use create_file_upload instead.",
         inputSchema: uploadFileHostedInputSchema,
         outputSchema: fileOutputSchema,
@@ -276,7 +299,7 @@ export function registerFileTools(
     {
       title: "Create file upload",
       description: hideDirectUploadsFromModel
-        ? "Widget-only. Do not call this to import a photo attached in ChatGPT. A display name does not contain the file bytes, so this leaves an empty file. Call open_uploader and pass the attachments in files."
+        ? "Widget-only. Do not call this to import a photo attached in ChatGPT. A display name does not contain the file bytes, so this leaves an empty file. Use import_file for the selected attachment, then poll get_file_import until succeeded."
         : "Start an upload for a large file, or when file bytes cannot be inlined. Returns { fileId, uploadUrl }. PUT the raw file bytes to uploadUrl with NO Authorization header (it is a short-lived pre-signed URL). Then call get_file with { fileId, wait: true } to wait until processing finishes, and pass the returned fileId to workflows, tools, logos, or B-roll. For small files, prefer upload_file.",
       inputSchema: createFileUploadInputSchema,
       outputSchema: fileUploadOutputSchema,

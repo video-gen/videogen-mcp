@@ -13,8 +13,30 @@ export const MCP_PATH = "/mcp";
  * Cursor / Claude stay standards-compliant.
  */
 export const MCP_CHATGPT_PATH = "/mcp/chatgpt";
+/**
+ * Claude Connector / MCP App endpoint. Uses transport-level HTTP 401 OAuth
+ * discovery (required by Claude), forces `claude` client attribution, exposes
+ * direct VideoGen upgrade / credit CTAs, and omits ChatGPT-only widgets and
+ * autonomous payment-order write tools.
+ */
+export const MCP_CLAUDE_PATH = "/mcp/claude";
+// OpenAI requires a distinct MCP URL for each app submission. Both video
+// listings use the full ChatGPT profile; only their resource URLs differ.
+export const MCP_AI_VIDEO_GENERATOR_PATH = "/mcp/chatgpt/ai-video-generator";
+export const MCP_BACKGROUND_REMOVER_PATH = "/mcp/chatgpt/background-remover";
+export const MCP_AI_IMAGE_GENERATOR_PATH = "/mcp/chatgpt/ai-image-generator";
 
-export const OAUTH_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource";
+export const getIsChatgptMcpPath = (path: string): boolean =>
+  path === MCP_CHATGPT_PATH ||
+  path === MCP_AI_VIDEO_GENERATOR_PATH ||
+  path === MCP_BACKGROUND_REMOVER_PATH ||
+  path === MCP_AI_IMAGE_GENERATOR_PATH;
+
+export const getIsClaudeMcpPath = (path: string): boolean =>
+  path === MCP_CLAUDE_PATH;
+
+export const OAUTH_PROTECTED_RESOURCE_PATH =
+  "/.well-known/oauth-protected-resource";
 
 /**
  * RFC 9728 §3.1 path-aware discovery URL for the default `/mcp` resource.
@@ -25,6 +47,13 @@ export const OAUTH_PROTECTED_RESOURCE_MCP_PATH = `${OAUTH_PROTECTED_RESOURCE_PAT
  * RFC 9728 §3.1 path-aware discovery URL for the ChatGPT `/mcp/chatgpt` resource.
  */
 export const OAUTH_PROTECTED_RESOURCE_CHATGPT_PATH = `${OAUTH_PROTECTED_RESOURCE_PATH}${MCP_CHATGPT_PATH}`;
+/**
+ * RFC 9728 §3.1 path-aware discovery URL for the Claude `/mcp/claude` resource.
+ */
+export const OAUTH_PROTECTED_RESOURCE_CLAUDE_PATH = `${OAUTH_PROTECTED_RESOURCE_PATH}${MCP_CLAUDE_PATH}`;
+export const OAUTH_PROTECTED_RESOURCE_AI_VIDEO_GENERATOR_PATH = `${OAUTH_PROTECTED_RESOURCE_PATH}${MCP_AI_VIDEO_GENERATOR_PATH}`;
+export const OAUTH_PROTECTED_RESOURCE_BACKGROUND_REMOVER_PATH = `${OAUTH_PROTECTED_RESOURCE_PATH}${MCP_BACKGROUND_REMOVER_PATH}`;
+export const OAUTH_PROTECTED_RESOURCE_AI_IMAGE_GENERATOR_PATH = `${OAUTH_PROTECTED_RESOURCE_PATH}${MCP_AI_IMAGE_GENERATOR_PATH}`;
 
 /**
  * RFC 8414 Authorization Server Metadata at the pathless issuer we advertise for
@@ -75,8 +104,9 @@ export function buildProtectedResourceMetadata({
     return null;
   }
 
-  const authorizationServers =
-    resourcePath === MCP_CHATGPT_PATH ? [oauthIssuer] : [origin];
+  const authorizationServers = getIsChatgptMcpPath(resourcePath)
+    ? [oauthIssuer]
+    : [origin];
 
   return {
     resource: `${origin}${resourcePath}`,
@@ -176,6 +206,9 @@ export function buildWwwAuthenticateChallenge({
     return 'Bearer realm="VideoGen MCP"';
   }
 
-  const resourceMetadataUrl = buildResourceMetadataUrl({ origin, resourcePath });
+  const resourceMetadataUrl = buildResourceMetadataUrl({
+    origin,
+    resourcePath,
+  });
   return `Bearer realm="VideoGen MCP", resource_metadata="${resourceMetadataUrl}"`;
 }

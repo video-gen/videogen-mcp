@@ -10,6 +10,7 @@ import type { McpHostSurface } from "../hostSurface";
 import { openUploaderChatgptInputSchema, openUploaderInputSchema } from "../inputSchemas";
 import { openUploaderOutputSchema } from "../outputSchemas";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../toolAnnotations";
+import { errorResult } from "../result";
 
 /**
  * Registers the ChatGPT App upload widget: an MCP UI resource (the widget HTML)
@@ -21,9 +22,9 @@ import { READ_ONLY_TOOL_ANNOTATIONS } from "../toolAnnotations";
  * model ever seeing a raw upload URL: the widget calls `create_file_upload`
  * itself and PUTs the bytes client-side (see `web/uploadWidget.tsx`), so the
  * pre-signed URL stays inside the iframe and the server never fetches a
- * caller-supplied URL (no SSRF surface). On ChatGPT the tool also accepts the
- * attachments the user already added to the chat (`openai/fileParams`). The
- * widget downloads those bytes in the browser. This server does not.
+ * caller-supplied URL (no SSRF surface). ChatGPT attachments use import_file and the isolated importer instead. The
+ * legacy files argument stays accepted so older packages receive an explicit
+ * redirect instead of silently opening an empty picker.
  */
 function readAttachedFileCount(args: unknown): number {
   if (typeof args !== "object" || args == null || !("files" in args)) {
@@ -65,7 +66,7 @@ export function registerUploadWidget(server: McpServer, hostSurface: McpHostSurf
       title: "Open uploader",
       description:
         hostSurface === "CHATGPT_APP"
-          ? "Import photos or other files the user selected for their VideoGen task. Pass only the chat attachments needed for the requested import in files. If the intended files are unclear, ask the user to choose. A filename does not upload a file. Omit files to open the picker. The vg_file_ id is reported after the upload finishes."
+          ? "Open the device file picker. For files already attached to ChatGPT, use import_file and poll get_file_import until succeeded instead. Omit files to let the user choose a file from their device. Uploader readiness is not import completion; the vg_file_ id arrives after upload and processing."
           : "Open an in-chat file uploader (ChatGPT only). The user picks a file, it is uploaded to VideoGen, and its file id (vg_file_...) is reported back for use in voiceover_to_video, slideshow_to_video, logos, or B-roll. Prefer this over asking the user to paste a link. On clients without in-chat UI, use upload_file (small files) or create_file_upload (large files) instead. Returns the uploader launch status; the file id arrives after the user completes the upload.",
       inputSchema: hostSurface === "CHATGPT_APP" ? openUploaderChatgptInputSchema : openUploaderInputSchema,
       outputSchema: openUploaderOutputSchema,
@@ -85,18 +86,22 @@ export function registerUploadWidget(server: McpServer, hostSurface: McpHostSurf
         ...(hostSurface === "CHATGPT_APP" ? { "openai/fileParams": ["files"] } : {}),
       },
     },
-    (args) => ({
-      content: [
-        {
-          type: "text",
-          text:
-            readAttachedFileCount(args) > 0
-              ? "The uploader is importing the attached files. Their file ids will be reported when the upload finishes."
-              : "Opening the VideoGen uploader. Choose a file to upload; I'll use it once it finishes processing.",
-        },
-      ],
-      structuredContent: { status: "ready" },
-      _meta: { "openai/outputTemplate": UPLOAD_WIDGET_URI },
-    }),
+    (args) => {
+      if (hostSurface === "CHATGPT_APP" && readAttachedFileCount(args) > 0) {
+        return errorResult(
+          "Use import_file for each selected ChatGPT attachment, then poll get_file_import until succeeded. open_uploader opens the device picker and does not import these attachments.",
+        );
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: "Opening the VideoGen uploader. Choose a file to upload; I'll use it once it finishes processing.",
+          },
+        ],
+        structuredContent: { status: "ready" },
+        _meta: { "openai/outputTemplate": UPLOAD_WIDGET_URI },
+      };
+    },
   );
 }

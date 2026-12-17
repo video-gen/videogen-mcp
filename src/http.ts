@@ -5,27 +5,48 @@ import { isJSONRPCResponse } from "@modelcontextprotocol/sdk/types.js";
 import type { VideoGen } from "@videogen/sdk";
 import { buildAppDeepLinkUrl } from "./appDeepLink";
 import { applyServerProxyKeepAliveTimeouts } from "./applyServerProxyKeepAliveTimeouts";
-import { OAUTH_SCOPES, SERVER_NAME, SERVER_VERSION, buildMcpServer } from "./buildServer";
+import {
+  OAUTH_SCOPES,
+  SERVER_NAME,
+  SERVER_VERSION,
+  buildMcpServer,
+} from "./buildServer";
 import { createVideoGenClientFromToken } from "./client";
+import {
+  MCP_EMERGENCY_BLOCK_JSON_BODY,
+  MCP_EMERGENCY_BLOCK_RETRY_AFTER_SECONDS,
+  createMcpEmergencyBlockGuard,
+} from "./emergencyBlock";
 import {
   getPublicOriginHostname,
   getVideogenEnvironment,
   readHttpServerConfig,
   type VideogenEnvironment,
 } from "./env";
+import { getIsMalformedMarkdownMcpPath } from "./malformedMcpUrl";
 import {
   getHasToolAuthChallenge,
   getMcpMethodFromBody,
+  getMcpProtocolVersionFromHeader,
   getToolNameFromCallBody,
   getToolNamesFromListResult,
   logMcpRequest,
+  sanitizeMcpTransportErrorReason,
 } from "./mcpRequestLog";
 import type { McpOAuthContext } from "./operations";
 import {
   MCP_CHATGPT_PATH,
+  MCP_CLAUDE_PATH,
+  MCP_AI_VIDEO_GENERATOR_PATH,
+  MCP_BACKGROUND_REMOVER_PATH,
+  MCP_AI_IMAGE_GENERATOR_PATH,
   MCP_PATH,
   OAUTH_AUTHORIZATION_SERVER_METADATA_PATH,
   OAUTH_PROTECTED_RESOURCE_CHATGPT_PATH,
+  OAUTH_PROTECTED_RESOURCE_CLAUDE_PATH,
+  OAUTH_PROTECTED_RESOURCE_AI_VIDEO_GENERATOR_PATH,
+  OAUTH_PROTECTED_RESOURCE_BACKGROUND_REMOVER_PATH,
+  OAUTH_PROTECTED_RESOURCE_AI_IMAGE_GENERATOR_PATH,
   OAUTH_PROTECTED_RESOURCE_MCP_PATH,
   OAUTH_PROTECTED_RESOURCE_PATH,
   OPENAI_APPS_CHALLENGE_PATH,
@@ -35,8 +56,12 @@ import {
   buildProtectedResourceMetadata,
   buildResourceMetadataUrl,
   buildWwwAuthenticateChallenge,
+  getIsChatgptMcpPath,
+  getIsClaudeMcpPath,
 } from "./oauthProtectedResource";
+import { createMcpPentestDefense } from "./pentestDefense";
 import {
+  MCP_ANONYMOUS_AUTH_CHALLENGE_LIMIT_PER_MINUTE,
   MCP_ANONYMOUS_DISCOVERY_LIMIT_PER_MINUTE,
   MCP_ANONYMOUS_NOAUTH_TOOL_LIMIT_PER_MINUTE,
   MCP_METADATA_LIMIT_PER_MINUTE,
@@ -49,19 +74,38 @@ import { mirrorSecuritySchemesToTopLevel } from "./securitySchemes";
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const BODY_READ_TIMEOUT_MS = 30 * 1000;
+const OAUTH_METADATA_CACHE_CONTROL = "public, max-age=300";
 
 const config = readHttpServerConfig();
 
+const pentestDefense = createMcpPentestDefense({
+  trustedProxyHopCount: config.trustedProxyHopCount,
+  trustCloudflareEdgeHop: config.trustCloudflareEdgeHop,
+  cloudflareEdgeHost: getPublicOriginHostname(config.publicOrigin),
+  allowlistedClientIps: config.nonProdPentestAllowlistedClientIps,
+});
+
+const emergencyBlockGuard = createMcpEmergencyBlockGuard({
+  env: getVideogenEnvironment(),
+});
+
 /**
- * Logs a server-side error to stderr (this package's logging channel). Only a
- * static context string plus the error's own message are logged — never the
- * request headers, bearer token, or body — so caller credentials never land in
- * logs.
+ * Logs a server-side error as Cloud Logging structured JSON. Only a static
+ * context string plus the error's own message are logged — never the request
+ * headers, bearer token, or body — so caller credentials never land in logs.
  */
 function logServerError(context: string, err: unknown): void {
   const detail = err instanceof Error ? err.message : String(err);
 
-  process.stderr.write(`[videogen-mcp] ${context} ${detail}\n`);
+  process.stdout.write(
+    `${JSON.stringify({
+      severity: "ERROR",
+      service: "videogen-mcp",
+      timestamp: new Date().toISOString(),
+      message: context,
+      detail,
+    })}\n`,
+  );
 }
 
 /**
@@ -76,11 +120,15 @@ function applyCorsHeaders(res: ServerResponse): void {
     "Access-Control-Allow-Headers",
     "Authorization, Content-Type, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-Id",
   );
-  res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id");
+  res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id, Retry-After");
   res.setHeader("Access-Control-Max-Age", "86400");
 }
 
-function consumeMetadataRateLimit(req: IncomingMessage, res: ServerResponse): boolean {
+function consumeMetadataRateLimit(
+  req: IncomingMessage,
+  res: ServerResponse,
+  { bucketPath }: { bucketPath: string },
+): boolean {
   const metadataIp = getClientIp({
     forwardedFor: req.headers["x-forwarded-for"],
     socketAddress: req.socket.remoteAddress,
@@ -90,16 +138,17 @@ function consumeMetadataRateLimit(req: IncomingMessage, res: ServerResponse): bo
     cloudflareEdgeHost: getPublicOriginHostname(config.publicOrigin),
   });
 
-  if (
-    consumeRateLimit({
-      key: `${metadataIp}:metadata`,
-      limit: MCP_METADATA_LIMIT_PER_MINUTE,
-      nowMs: Date.now(),
-    })
-  ) {
+  const rateLimitResult = consumeRateLimit({
+    key: `${metadataIp}:metadata:${bucketPath}`,
+    limit: MCP_METADATA_LIMIT_PER_MINUTE,
+    nowMs: Date.now(),
+  });
+
+  if (rateLimitResult.allowed) {
     return true;
   }
 
+  res.setHeader("Retry-After", String(rateLimitResult.retryAfterSeconds));
   writeJson(res, 429, { error: "Too many requests. Try again in a minute." });
   return false;
 }
@@ -110,7 +159,11 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-function writePlainText(res: ServerResponse, status: number, body: string): void {
+function writePlainText(
+  res: ServerResponse,
+  status: number,
+  body: string,
+): void {
   res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" });
   res.end(body);
 }
@@ -122,7 +175,11 @@ function writeJsonRpcError(
   code: number,
   message: string,
 ): void {
-  writeJson(res, status, { jsonrpc: "2.0", error: { code, message }, id: null });
+  writeJson(res, status, {
+    jsonrpc: "2.0",
+    error: { code, message },
+    id: null,
+  });
 }
 
 /**
@@ -145,7 +202,8 @@ function getRequestOrigin(req: IncomingMessage): string {
   const forwardedHost = firstHeaderValue(req.headers["x-forwarded-host"]);
   const host = forwardedHost ?? req.headers.host ?? `localhost:${config.port}`;
   const forwardedProto = firstHeaderValue(req.headers["x-forwarded-proto"]);
-  const proto = forwardedProto ?? (host.startsWith("localhost") ? "http" : "https");
+  const proto =
+    forwardedProto ?? (host.startsWith("localhost") ? "http" : "https");
 
   return `${proto}://${host}`;
 }
@@ -157,7 +215,9 @@ function firstHeaderValue(value: string | string[] | undefined): string | null {
 
   const raw = Array.isArray(value) ? value[0] : value;
 
-  return raw != null && raw.trim() !== "" ? raw.split(",")[0]?.trim() ?? null : null;
+  return raw != null && raw.trim() !== ""
+    ? (raw.split(",")[0]?.trim() ?? null)
+    : null;
 }
 
 function extractBearerToken(req: IncomingMessage): string | null {
@@ -250,9 +310,19 @@ async function handleMcpPost(
 
   if (!bodyResult.ok) {
     if (bodyResult.reason === "timeout") {
-      writeJsonRpcError(res, 408, -32001, "Timed out while reading the request body.");
+      writeJsonRpcError(
+        res,
+        408,
+        -32001,
+        "Timed out while reading the request body.",
+      );
     } else {
-      writeJsonRpcError(res, 400, -32700, "Request body must be valid JSON within the size limit.");
+      writeJsonRpcError(
+        res,
+        400,
+        -32700,
+        "Request body must be valid JSON within the size limit.",
+      );
     }
 
     return;
@@ -260,6 +330,9 @@ async function handleMcpPost(
 
   const token = extractBearerToken(req);
   const mcpMethod = getMcpMethodFromBody(bodyResult.body);
+  const protocolVersion = getMcpProtocolVersionFromHeader(
+    req.headers["mcp-protocol-version"],
+  );
   const hasAuthorization = token != null;
   const origin = getRequestOrigin(req);
   const clientIp = getClientIp({
@@ -271,27 +344,6 @@ async function handleMcpPost(
     cloudflareEdgeHost: getPublicOriginHostname(config.publicOrigin),
   });
 
-  if (token == null) {
-    const isToolCall = mcpMethod === "tools/call";
-    const allowed = consumeRateLimit({
-      key: `${clientIp}:${isToolCall ? "noauth" : "discovery"}`,
-      limit: isToolCall
-        ? MCP_ANONYMOUS_NOAUTH_TOOL_LIMIT_PER_MINUTE
-        : MCP_ANONYMOUS_DISCOVERY_LIMIT_PER_MINUTE,
-      nowMs: Date.now(),
-    });
-
-    if (!allowed) {
-      writeJsonRpcError(res, 429, -32000, "Too many requests. Try again in a minute.");
-      logMcpRequest({
-        method: mcpMethod,
-        httpStatus: 429,
-        hasAuthorization,
-      });
-      return;
-    }
-  }
-
   // The standard `/mcp` endpoint is a protected resource: challenge every
   // credential-less request, including initialize and discovery, so conforming
   // hosts start OAuth before treating the server as connected. ChatGPT Apps use
@@ -300,10 +352,50 @@ async function handleMcpPost(
   //
   // API-key-only deployments have no OAuth issuer, so every credential-less
   // request is also rejected here with a plain Bearer challenge.
-  if (
-    token == null &&
-    (config.oauthIssuer == null || authChallengeMode === "HTTP_401")
-  ) {
+  const requiresHttp401Challenge =
+    config.oauthIssuer == null || authChallengeMode === "HTTP_401";
+
+  if (token == null) {
+    const isToolCall = mcpMethod === "tools/call";
+    const rateLimitConfig = requiresHttp401Challenge
+      ? {
+          bucket: "auth_challenge",
+          limit: MCP_ANONYMOUS_AUTH_CHALLENGE_LIMIT_PER_MINUTE,
+        }
+      : isToolCall
+        ? {
+            bucket: "noauth",
+            limit: MCP_ANONYMOUS_NOAUTH_TOOL_LIMIT_PER_MINUTE,
+          }
+        : {
+            bucket: "discovery",
+            limit: MCP_ANONYMOUS_DISCOVERY_LIMIT_PER_MINUTE,
+          };
+    const rateLimitResult = consumeRateLimit({
+      key: `${clientIp}:${rateLimitConfig.bucket}`,
+      limit: rateLimitConfig.limit,
+      nowMs: Date.now(),
+    });
+
+    if (!rateLimitResult.allowed) {
+      res.setHeader("Retry-After", String(rateLimitResult.retryAfterSeconds));
+      writeJsonRpcError(
+        res,
+        429,
+        -32000,
+        "Too many requests. Try again in a minute.",
+      );
+      logMcpRequest({
+        method: mcpMethod,
+        httpStatus: 429,
+        hasAuthorization,
+        protocolVersion,
+      });
+      return;
+    }
+  }
+
+  if (token == null && requiresHttp401Challenge) {
     res.setHeader(
       "WWW-Authenticate",
       buildWwwAuthenticateChallenge({
@@ -322,6 +414,7 @@ async function handleMcpPost(
       method: mcpMethod,
       httpStatus: 401,
       hasAuthorization,
+      protocolVersion,
       authChallengeEmitted: true,
     });
 
@@ -362,7 +455,10 @@ async function handleMcpPost(
   const oauthContext: McpOAuthContext | null =
     config.oauthIssuer != null
       ? {
-          resourceMetadataUrl: buildResourceMetadataUrl({ origin, resourcePath: mcpPath }),
+          resourceMetadataUrl: buildResourceMetadataUrl({
+            origin,
+            resourcePath: mcpPath,
+          }),
           scopes: OAUTH_SCOPES,
         }
       : null;
@@ -378,9 +474,12 @@ async function handleMcpPost(
     oauthContext,
     abortController.signal,
     token != null,
-    // `/mcp/chatgpt` is the Plugins / ChatGPT Apps surface (no commerce deep
-    // links). `/mcp` and every other path keep STANDARD upgrade/top-ups help.
-    mcpPath === MCP_CHATGPT_PATH ? "CHATGPT_APP" : "STANDARD",
+    // ChatGPT profiles omit commerce deep links; Claude gets direct upgrade/credit CTAs; `/mcp` stays STANDARD.
+    getIsChatgptMcpPath(mcpPath)
+      ? "CHATGPT_APP"
+      : getIsClaudeMcpPath(mcpPath)
+        ? "CLAUDE_APP"
+        : "STANDARD",
     token != null && getVideogenEnvironment() !== "LOCAL"
       ? async (event) => {
           await sendMcpToolAnalytics({
@@ -391,6 +490,11 @@ async function handleMcpPost(
           });
         }
       : null,
+    mcpPath === MCP_BACKGROUND_REMOVER_PATH
+      ? "BACKGROUND_REMOVER"
+      : mcpPath === MCP_AI_IMAGE_GENERATOR_PATH
+        ? "AI_IMAGE_GENERATOR"
+        : "VIDEOGEN",
   );
 
   // Stateless: a fresh server + transport per request, since each request may
@@ -400,6 +504,10 @@ async function handleMcpPost(
   // `sessionIdGenerator?: () => string` and this package compiles with
   // `exactOptionalPropertyTypes`, which rejects an explicit `undefined`.
   const transport = new StreamableHTTPServerTransport({});
+  let lastTransportError: string | null = null;
+  transport.onerror = (err: Error) => {
+    lastTransportError = sanitizeMcpTransportErrorReason(err);
+  };
 
   // Patch outbound messages so the `tools/list` response carries top-level
   // `securitySchemes` (which the SDK's serializer omits). See
@@ -436,8 +544,9 @@ async function handleMcpPost(
     void server.close();
   };
 
+  // The request stream emits "close" once its body has been consumed, while the
+  // client is still waiting, so only the response signals a disconnect.
   res.on("close", cleanup);
-  req.on("close", cleanup);
 
   try {
     await server.connect(transport);
@@ -446,8 +555,10 @@ async function handleMcpPost(
       method: mcpMethod,
       httpStatus: res.statusCode,
       hasAuthorization,
+      protocolVersion,
       toolNames: listedToolNames,
       authChallengeEmitted: toolAuthChallengeEmitted,
+      transportError: res.statusCode >= 400 ? lastTransportError : null,
     });
   } catch (err: unknown) {
     logServerError("Failed to handle MCP request.", err);
@@ -461,12 +572,15 @@ async function handleMcpPost(
       );
     }
 
+    const finalStatus = res.headersSent ? res.statusCode : 500;
     logMcpRequest({
       method: mcpMethod,
-      httpStatus: res.headersSent ? res.statusCode : 500,
+      httpStatus: finalStatus,
       hasAuthorization,
+      protocolVersion,
       toolNames: listedToolNames,
       authChallengeEmitted: toolAuthChallengeEmitted,
+      transportError: finalStatus >= 400 ? lastTransportError : null,
     });
 
     cleanup();
@@ -501,7 +615,7 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
   applyCorsHeaders(res);
 
   const method = req.method ?? "GET";
-  const pathname = (req.url ?? "/").split("?")[0];
+  const pathname = (req.url ?? "/").split("?")[0] ?? "/";
 
   if (method === "OPTIONS") {
     res.writeHead(204);
@@ -512,6 +626,48 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
 
   if (pathname === "/health") {
     writeJson(res, 200, buildServiceHealthData());
+
+    return;
+  }
+
+  void (async (): Promise<void> => {
+    try {
+      if (await emergencyBlockGuard.ensureFreshAndGetIsBlocked()) {
+        res.writeHead(503, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          "Retry-After": MCP_EMERGENCY_BLOCK_RETRY_AFTER_SECONDS,
+          "X-VideoGen-Emergency-Block": "gcp",
+        });
+        res.end(
+          method === "HEAD" ? undefined : JSON.stringify(MCP_EMERGENCY_BLOCK_JSON_BODY),
+        );
+        return;
+      }
+
+      handleMcpHttpRequest(req, res, { method, pathname });
+    } catch (err: unknown) {
+      logServerError("Unhandled error in MCP HTTP request handler.", err);
+
+      if (!res.headersSent) {
+        writeJsonRpcError(
+          res,
+          500,
+          -32603,
+          "The VideoGen MCP server encountered an unexpected error.",
+        );
+      }
+    }
+  })();
+});
+
+function handleMcpHttpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  { method, pathname }: { method: string; pathname: string },
+): void {
+  if (pentestDefense.checkRequest({ req, pathname }).blocked) {
+    writeJsonRpcError(res, 403, -32001, "Access denied.");
 
     return;
   }
@@ -541,6 +697,7 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       transport: "streamable-http",
       endpoint: MCP_PATH,
       chatgptEndpoint: MCP_CHATGPT_PATH,
+      claudeEndpoint: MCP_CLAUDE_PATH,
       docs: "https://docs.videogen.io",
     });
 
@@ -556,10 +713,11 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       return;
     }
 
-    if (!consumeMetadataRateLimit(req, res)) {
+    if (!consumeMetadataRateLimit(req, res, { bucketPath: pathname })) {
       return;
     }
 
+    res.setHeader("Cache-Control", "no-store");
     writePlainText(res, 200, token);
 
     return;
@@ -568,11 +726,25 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
   if (
     (pathname === OAUTH_PROTECTED_RESOURCE_PATH ||
       pathname === OAUTH_PROTECTED_RESOURCE_MCP_PATH ||
-      pathname === OAUTH_PROTECTED_RESOURCE_CHATGPT_PATH) &&
+      pathname === OAUTH_PROTECTED_RESOURCE_CHATGPT_PATH ||
+      pathname === OAUTH_PROTECTED_RESOURCE_CLAUDE_PATH ||
+      pathname === OAUTH_PROTECTED_RESOURCE_AI_VIDEO_GENERATOR_PATH ||
+      pathname === OAUTH_PROTECTED_RESOURCE_BACKGROUND_REMOVER_PATH ||
+      pathname === OAUTH_PROTECTED_RESOURCE_AI_IMAGE_GENERATOR_PATH) &&
     method === "GET"
   ) {
     const resourcePath =
-      pathname === OAUTH_PROTECTED_RESOURCE_CHATGPT_PATH ? MCP_CHATGPT_PATH : MCP_PATH;
+      pathname === OAUTH_PROTECTED_RESOURCE_AI_VIDEO_GENERATOR_PATH
+        ? MCP_AI_VIDEO_GENERATOR_PATH
+        : pathname === OAUTH_PROTECTED_RESOURCE_AI_IMAGE_GENERATOR_PATH
+          ? MCP_AI_IMAGE_GENERATOR_PATH
+          : pathname === OAUTH_PROTECTED_RESOURCE_BACKGROUND_REMOVER_PATH
+            ? MCP_BACKGROUND_REMOVER_PATH
+            : pathname === OAUTH_PROTECTED_RESOURCE_CHATGPT_PATH
+              ? MCP_CHATGPT_PATH
+              : pathname === OAUTH_PROTECTED_RESOURCE_CLAUDE_PATH
+                ? MCP_CLAUDE_PATH
+                : MCP_PATH;
     const metadata = buildProtectedResourceMetadata({
       origin: getRequestOrigin(req),
       oauthIssuer: config.oauthIssuer,
@@ -585,10 +757,11 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       return;
     }
 
-    if (!consumeMetadataRateLimit(req, res)) {
+    if (!consumeMetadataRateLimit(req, res, { bucketPath: pathname })) {
       return;
     }
 
+    res.setHeader("Cache-Control", OAUTH_METADATA_CACHE_CONTROL);
     writeJson(res, 200, metadata);
 
     return;
@@ -608,10 +781,11 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       return;
     }
 
-    if (!consumeMetadataRateLimit(req, res)) {
+    if (!consumeMetadataRateLimit(req, res, { bucketPath: pathname })) {
       return;
     }
 
+    res.setHeader("Cache-Control", OAUTH_METADATA_CACHE_CONTROL);
     writeJson(
       res,
       200,
@@ -624,23 +798,32 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     return;
   }
 
-  if (pathname === MCP_PATH || pathname === MCP_CHATGPT_PATH) {
-    const authChallengeMode: McpAuthChallengeMode =
-      pathname === MCP_CHATGPT_PATH ? "TOOL_RESULT" : "HTTP_401";
+  if (
+    pathname === MCP_PATH ||
+    getIsChatgptMcpPath(pathname) ||
+    getIsClaudeMcpPath(pathname)
+  ) {
+    const authChallengeMode: McpAuthChallengeMode = getIsChatgptMcpPath(
+      pathname,
+    )
+      ? "TOOL_RESULT"
+      : "HTTP_401";
 
     if (method === "POST") {
-      handleMcpPost(req, res, { mcpPath: pathname, authChallengeMode }).catch((err: unknown) => {
-        logServerError("Unhandled error in MCP POST handler.", err);
+      handleMcpPost(req, res, { mcpPath: pathname, authChallengeMode }).catch(
+        (err: unknown) => {
+          logServerError("Unhandled error in MCP POST handler.", err);
 
-        if (!res.headersSent) {
-          writeJsonRpcError(
-            res,
-            500,
-            -32603,
-            "The VideoGen MCP server encountered an unexpected error.",
-          );
-        }
-      });
+          if (!res.headersSent) {
+            writeJsonRpcError(
+              res,
+              500,
+              -32603,
+              "The VideoGen MCP server encountered an unexpected error.",
+            );
+          }
+        },
+      );
 
       return;
     }
@@ -658,13 +841,45 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     return;
   }
 
+  if (getIsMalformedMarkdownMcpPath({ pathname })) {
+    writeJsonRpcError(
+      res,
+      400,
+      -32600,
+      "Malformed MCP endpoint URL. Remove trailing markdown link syntax and use https://mcp.videogen.io/mcp.",
+    );
+
+    return;
+  }
+
+  pentestDefense.recordNotFound({ req, pathname });
   writeJsonRpcError(res, 404, -32601, "Not found.");
-});
+}
 
 applyServerProxyKeepAliveTimeouts({ server: httpServer });
 
-httpServer.listen(config.port, () => {
-  process.stdout.write(
-    `[videogen-mcp] Remote MCP server listening on port ${config.port} (endpoint ${MCP_PATH}; ChatGPT ${MCP_CHATGPT_PATH}).\n`,
-  );
-});
+const shutdownServer = (): void => {
+  emergencyBlockGuard.stop();
+
+  if (!httpServer.listening) {
+    process.exit(0);
+  }
+
+  httpServer.close(() => {
+    process.exit(0);
+  });
+  httpServer.closeIdleConnections();
+};
+
+process.once("SIGTERM", shutdownServer);
+process.once("SIGINT", shutdownServer);
+
+// Used during Docker image builds to populate Node's portable V8 compile cache
+// without binding a port.
+if (process.env.VIDEOGEN_PREWARM_COMPILE_CACHE !== "1") {
+  httpServer.listen(config.port, () => {
+    process.stdout.write(
+      `[videogen-mcp] Remote MCP server listening on port ${config.port} (endpoint ${MCP_PATH}; ChatGPT ${MCP_CHATGPT_PATH}; Claude ${MCP_CLAUDE_PATH}).\n`,
+    );
+  });
+}

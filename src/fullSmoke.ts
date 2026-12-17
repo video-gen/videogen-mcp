@@ -38,9 +38,6 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 const ALL_HOSTED_TOOLS = [
   // guidance (noauth docs; Mixpanel-style resources + mirror tools)
   "get_getting_started_guidance",
-  "get_async_tasks_guidance",
-  "get_workflows_guidance",
-  "get_tools_vs_workflows_guidance",
   // workflows
   "script_to_video",
   "voiceover_to_video",
@@ -494,18 +491,6 @@ export async function runFullCoverage({
   // ---- guidance (noauth; no credits) ----
   await step("get_getting_started_guidance", async () => {
     await call("get_getting_started_guidance", {});
-  });
-
-  await step("get_async_tasks_guidance", async () => {
-    await call("get_async_tasks_guidance", {});
-  });
-
-  await step("get_workflows_guidance", async () => {
-    await call("get_workflows_guidance", {});
-  });
-
-  await step("get_tools_vs_workflows_guidance", async () => {
-    await call("get_tools_vs_workflows_guidance", {});
   });
 
   // ---- account + read-only resource/list tools ----

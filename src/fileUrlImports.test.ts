@@ -6,7 +6,7 @@ import { z } from "zod";
 import { buildMcpServer } from "./buildServer";
 import { createVideoGenClientFromToken } from "./client";
 
-void test("external imports expose choices and import only an explicitly selected video before generation", async (context) => {
+void test("external imports pass an optional video index through without starting generation", async (context) => {
   const apiClient = createVideoGenClientFromToken({
     bearerToken: "test-key",
     baseUrl: "https://unused.invalid",
@@ -14,30 +14,12 @@ void test("external imports expose choices and import only an explicitly selecte
   const starts = context.mock.method(
     apiClient.files,
     "createFileUrlImport",
-    () => Promise.resolve({ fileImportId: "vg_fimp_choice" }),
-  );
-  const selection = {
-    sourceUrl: "https://example.com/post",
-    videos: [
-      { videoIndex: 1, title: "First", durationSeconds: 18 },
-      { videoIndex: 2, title: "Second", durationSeconds: 13 },
-    ],
-  };
-  context.mock.method(apiClient.files, "getFileUrlImport", () =>
-    Promise.resolve({
-      fileImportId: "vg_fimp_choice",
-      status: "failed",
-      progressPercentage: 100,
-      attemptIndex: 0,
-      file: null,
-      fileId: null,
-      error: { message: "Choose a video." },
-      selection,
-    }),
+    () => Promise.resolve({ fileImportId: "vg_fimp_import" }),
   );
   context.mock.method(apiClient.workflows, "videoToVideo", () =>
     assert.fail("Importing must not start video generation"),
   );
+  const sourceUrl = "https://example.com/post";
   for (const mode of ["LOCAL", "HOSTED"] as const) {
     const server = buildMcpServer(
       () => apiClient,
@@ -55,51 +37,31 @@ void test("external imports expose choices and import only an explicitly selecte
       client.connect(clientTransport),
     ]);
     try {
+      const callCountBefore = starts.mock.callCount();
       const start = await client.callTool({
         name: "import_video_from_url",
-        arguments: { url: selection.sourceUrl },
+        arguments: { url: sourceUrl },
       });
       assert.notEqual(start.isError, true);
       assert.deepEqual(starts.mock.calls.at(-1)?.arguments, [
-        { url: selection.sourceUrl },
+        { url: sourceUrl },
       ]);
-      const countBeforePoll = starts.mock.callCount();
-      const choices = await client.callTool({
-        name: "get_video_url_import",
-        arguments: { fileImportId: "vg_fimp_choice" },
-      });
-      assert.notEqual(choices.isError, true);
-      assert.deepEqual(choices.structuredContent, {
-        fileImportId: "vg_fimp_choice",
-        status: "failed",
-        progressPercentage: 100,
-        attemptIndex: 0,
-        file: null,
-        fileId: null,
-        error: { message: "Choose a video." },
-        selection,
-      });
-      assert.equal(
-        starts.mock.callCount(),
-        countBeforePoll,
-        "Reading choices cannot select a video",
-      );
       const selected = await client.callTool({
         name: "import_video_from_url",
-        arguments: { url: selection.sourceUrl, videoIndex: 2 },
+        arguments: { url: sourceUrl, videoIndex: 2 },
       });
       assert.notEqual(selected.isError, true);
       assert.deepEqual(starts.mock.calls.at(-1)?.arguments, [
-        { url: selection.sourceUrl, videoIndex: 2 },
+        { url: sourceUrl, videoIndex: 2 },
       ]);
       for (const videoIndex of [0, -1, 1.5, 21]) {
         const invalid = await client.callTool({
           name: "import_video_from_url",
-          arguments: { url: selection.sourceUrl, videoIndex },
+          arguments: { url: sourceUrl, videoIndex },
         });
         assert.equal(invalid.isError, true);
       }
-      assert.equal(starts.mock.callCount(), countBeforePoll + 1);
+      assert.equal(starts.mock.callCount(), callCountBefore + 2);
     } finally {
       await client.close();
       await server.close();

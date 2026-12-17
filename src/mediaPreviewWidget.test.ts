@@ -6,15 +6,36 @@ import { z } from "zod";
 import { MEDIA_PREVIEW_WIDGET_URI } from "./appWidget";
 import { type McpExecutionMode, buildMcpServer } from "./buildServer";
 import { createVideoGenClientFromToken } from "./client";
+import type { McpPluginProfile } from "./pluginProfile";
 import { getHasInlineMediaUrls, jsonResult } from "./result";
 
+const cspMetaSchema = z.object({
+  ui: z.object({
+    domain: z.string(),
+    csp: z.object({
+      connectDomains: z.array(z.string()),
+      resourceDomains: z.array(z.string().min(1)).min(1),
+    }),
+  }),
+  "openai/widgetDomain": z.string(),
+  "openai/widgetCSP": z.object({
+    connect_domains: z.array(z.string()),
+    resource_domains: z.array(z.string().min(1)).min(1),
+    redirect_domains: z.array(z.string().min(1)).min(1),
+  }),
+});
 
-async function connectClient(executionMode: McpExecutionMode): Promise<Client> {
+async function connectClient(
+  executionMode: McpExecutionMode,
+  pluginProfile: McpPluginProfile = "VIDEOGEN",
+): Promise<Client> {
   const videoGenClient = createVideoGenClientFromToken({
     bearerToken: "test-key",
     baseUrl: "http://localhost:9999",
   });
-  const server = buildMcpServer(() => videoGenClient, executionMode, null, null, true);
+  const server = buildMcpServer(
+    () => videoGenClient, executionMode, null, null, true, "CHATGPT_APP", null, pluginProfile,
+  );
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -45,59 +66,114 @@ void test("HOSTED server registers media preview resource without descriptor-lev
 
     // Official Apps SDK: prefer `_meta.ui.csp`, plus legacy `openai/widgetCSP`
     // (snake_case) for ChatGPT — including `redirect_domains` for openExternal.
-    const cspMetaSchema = z.object({
-      ui: z.object({
-        domain: z.string(),
-        csp: z.object({
-          connectDomains: z.array(z.string()),
-          resourceDomains: z.array(z.string().min(1)).min(1),
-        }),
-      }),
-      "openai/widgetDomain": z.string(),
-      "openai/widgetCSP": z.object({
-        connect_domains: z.array(z.string()),
-        resource_domains: z.array(z.string().min(1)).min(1),
-        redirect_domains: z.array(z.string().min(1)).min(1),
-      }),
-    });
     const cspMeta = cspMetaSchema.safeParse(mediaPreview._meta);
     assert.ok(cspMeta.success, "media preview resource must declare ui.csp + openai/widgetCSP");
-    assert.ok(
-      cspMeta.data.ui.csp.resourceDomains.some((domain) => domain.includes("mux.com")),
-      "resourceDomains must allow Mux signed media hosts",
-    );
-    assert.ok(
-      cspMeta.data.ui.csp.resourceDomains.includes("https://imagedelivery.net"),
-      "resourceDomains must allow Cloudflare Images delivery",
-    );
-    assert.ok(
-      cspMeta.data.ui.csp.resourceDomains.includes("https://workspace-storage.videogen.io"),
-      "resourceDomains must allow deprecated workspace GCS CDN",
-    );
-    assert.ok(
-      cspMeta.data.ui.csp.resourceDomains.some((domain) =>
-        domain.includes("r2.cloudflarestorage.com"),
-      ),
-      "resourceDomains must allow Cloudflare R2 signed hosts",
-    );
-    assert.ok(
-      cspMeta.data.ui.csp.resourceDomains.includes("https://storage-download.videogen.io"),
-      "resourceDomains must allow the storage-download Worker host",
-    );
     assert.deepEqual(
-      cspMeta.data["openai/widgetCSP"].redirect_domains,
-      ["https://app.videogen.io"],
-      "redirect_domains must allow only this environment's VideoGen app",
+      cspMeta.data.ui.csp.resourceDomains,
+      cspMeta.data["openai/widgetCSP"].resource_domains,
+      "modern and legacy hosts must receive the same media policy",
     );
-    assert.equal(
-      cspMeta.data["openai/widgetCSP"].redirect_domains.some((domain) =>
-        domain.includes("r2.cloudflarestorage.com"),
-      ),
-      false,
-      "redirect_domains must not allow signed R2 URLs (ChatGPT breaks signatures)",
+    const resource = await client.readResource({ uri: MEDIA_PREVIEW_WIDGET_URI });
+    assert.deepEqual(
+      cspMetaSchema.parse(resource.contents[0]?._meta),
+      cspMeta.data,
+      "resource reads and discovery must advertise the same policy",
     );
   } finally {
     await client.close();
+  }
+});
+
+void test("all plugin profiles restrict preview origins to the configured environment", async () => {
+  const previousEnv = process.env.VIDEOGEN_ENV;
+  const previousBaseUrl = process.env.VIDEOGEN_BASE_URL;
+  const profiles: McpPluginProfile[] = [
+    "VIDEOGEN",
+    "AI_IMAGE_GENERATOR",
+    "BACKGROUND_REMOVER",
+  ];
+  const environments = [
+    {
+      env: "PROD",
+      baseUrl: "https://api.videogen.io",
+      appOrigin: "https://app.videogen.io",
+      worker: "https://storage-download.videogen.io",
+      otherWorker: "https://storage-download-prerelease.videogen-sandbox.io",
+      mediaOrigin: "https://stream.media.videogen.io",
+    },
+    {
+      env: "PRERELEASE",
+      baseUrl: "https://prerelease.api.videogen.io",
+      appOrigin: "https://prerelease.app.videogen.io",
+      worker: "https://storage-download-prerelease.videogen-sandbox.io",
+      otherWorker: "https://storage-download.videogen.io",
+      mediaOrigin: "https://stream.mux.com",
+    },
+    {
+      env: "DEV",
+      baseUrl: "https://dev.api.videogen.io",
+      appOrigin: "https://dev.app.videogen.io",
+      worker: "https://storage-download-dev.videogen-sandbox.io",
+      otherWorker: "https://storage-download.videogen.io",
+      mediaOrigin: "https://stream.mux.com",
+    },
+    {
+      env: "LOCAL",
+      baseUrl: "http://localhost:4010",
+      appOrigin: "http://localhost:3000",
+      worker: "https://storage-download-local.videogen-sandbox.io",
+      otherWorker: "https://storage-download.videogen.io",
+      mediaOrigin: "https://stream.mux.com",
+    },
+  ];
+
+  try {
+    for (const scenario of environments) {
+      process.env.VIDEOGEN_ENV = scenario.env;
+      process.env.VIDEOGEN_BASE_URL = scenario.baseUrl;
+      for (const profile of profiles) {
+        const client = await connectClient("HOSTED", profile);
+        try {
+          const { tools } = await client.listTools();
+          const preview = tools.find((tool) => tool.name === "show_media_preview");
+          assert.equal(preview?._meta?.["openai/outputTemplate"], MEDIA_PREVIEW_WIDGET_URI);
+          const resource = await client.readResource({ uri: MEDIA_PREVIEW_WIDGET_URI });
+          const meta = cspMetaSchema.parse(resource.contents[0]?._meta);
+          const { resourceDomains } = meta.ui.csp;
+          assert.deepEqual(meta.ui.csp.connectDomains, []);
+          assert.deepEqual(meta["openai/widgetCSP"].connect_domains, []);
+          assert.deepEqual(meta["openai/widgetCSP"].resource_domains, resourceDomains);
+          assert.deepEqual(meta["openai/widgetCSP"].redirect_domains, [scenario.appOrigin]);
+          assert.ok(resourceDomains.every((origin) =>
+            !origin.includes("*") && new URL(origin).origin === origin,
+          ));
+          for (const url of [
+            `${scenario.worker}/file.mp4?signature=test`,
+            `${scenario.mediaOrigin}/playback/high.mp4?token=test`,
+            "https://imagedelivery.net/account/image/thumbnail",
+            "https://storage.googleapis.com/legacy-bucket/file.mp4",
+            "https://workspace-storage.videogen.io/legacy-file.png",
+          ]) {
+            assert.ok(resourceDomains.includes(new URL(url).origin), `${profile}: ${url}`);
+          }
+          for (const origin of [
+            scenario.otherWorker,
+            "https://unrelated.r2.cloudflarestorage.com",
+            "https://unrelated.r2.dev",
+            "https://unrelated.googleapis.com",
+          ]) {
+            assert.equal(resourceDomains.includes(origin), false, `${profile}: ${origin}`);
+          }
+        } finally {
+          await client.close();
+        }
+      }
+    }
+  } finally {
+    if (previousEnv == null) delete process.env.VIDEOGEN_ENV;
+    else process.env.VIDEOGEN_ENV = previousEnv;
+    if (previousBaseUrl == null) delete process.env.VIDEOGEN_BASE_URL;
+    else process.env.VIDEOGEN_BASE_URL = previousBaseUrl;
   }
 });
 

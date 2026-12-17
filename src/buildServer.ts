@@ -11,6 +11,14 @@ import {
   createMcpOperations,
 } from "./operations";
 import { registerTools } from "./registerTools";
+import { registerAccountManagementLink } from "./tools/accountManagementLink";
+import {
+  BACKGROUND_REMOVER_INSTRUCTIONS,
+  AI_IMAGE_GENERATOR_INSTRUCTIONS,
+  COMPACT_MEDIA_PREVIEW_INSTRUCTIONS,
+  type McpPluginProfile,
+} from "./pluginProfile";
+import { registerSpecialistMediaTools } from "./tools/specialistMedia";
 import {
   observeMcpTools,
   type McpToolAnalyticsObserver,
@@ -104,14 +112,33 @@ export function buildMcpServer(
   hasCredentials: boolean,
   hostSurface: McpHostSurface = "STANDARD",
   observeToolCall: McpToolAnalyticsObserver | null = null,
+  pluginProfile: McpPluginProfile = "VIDEOGEN",
 ): McpServer {
+  const isBackgroundRemover = pluginProfile === "BACKGROUND_REMOVER";
+  const isImageGenerator = pluginProfile === "AI_IMAGE_GENERATOR";
+  const instructions = isBackgroundRemover
+    ? BACKGROUND_REMOVER_INSTRUCTIONS
+    : isImageGenerator
+      ? AI_IMAGE_GENERATOR_INSTRUCTIONS
+      : getServerInstructionsForHostSurface({ hostSurface });
   const server = new McpServer(
     {
-      name: SERVER_NAME,
+      name: isBackgroundRemover
+        ? "background-remover"
+        : isImageGenerator
+          ? "ai-image-generator"
+          : SERVER_NAME,
       version: SERVER_VERSION,
-      title: "VideoGen",
-      description:
-        "AI video generator and AI video editor for product videos, UGC-style ads, and social media videos. Create text to video and image to video projects from scripts, storyboards, product photos, voiceovers, or slides. Reuse product, actor, and style references; add captions, transitions, or camera motion; export MP4 videos. Also generate standalone images, video clips, speech, music, and sound effects. Requires a VideoGen account; generation uses team credits.",
+      title: isBackgroundRemover
+        ? "Background Remover"
+        : isImageGenerator
+          ? "AI Image Generator"
+          : "VideoGen",
+      description: isBackgroundRemover
+        ? "Remove image and video backgrounds using your VideoGen account. Accepts ChatGPT attachments and existing VideoGen file ids. For other video tasks, use VideoGen (videogen.io)."
+        : isImageGenerator
+          ? "Generate and edit images, upscale images, and remove image backgrounds using your VideoGen account. For video tasks, use VideoGen (videogen.io)."
+          : "AI video generator and AI video editor for product videos, UGC-style ads, and social media videos. Create text to video and image to video projects from scripts, storyboards, product photos, voiceovers, or slides. Reuse product, actor, and style references; add captions, transitions, or camera motion; export MP4 videos. Also generate standalone images, video clips, speech, music, and sound effects. Requires a VideoGen account; generation uses team credits.",
       websiteUrl: "https://videogen.io",
       icons: [
         {
@@ -122,7 +149,10 @@ export function buildMcpServer(
       ],
     },
     {
-      instructions: getServerInstructionsForHostSurface({ hostSurface }),
+      instructions:
+        hostSurface === "CHATGPT_APP" || pluginProfile !== "VIDEOGEN"
+          ? `${instructions}\n\n${COMPACT_MEDIA_PREVIEW_INSTRUCTIONS}`
+          : instructions,
     },
   );
 
@@ -134,19 +164,21 @@ export function buildMcpServer(
     observeMcpTools(server, observeToolCall);
   }
 
-  registerTools(
-    server,
-    getClient,
-    executionMode,
-    createMcpOperations(
-      oauthContext,
-      abortSignal,
-      hasCredentials,
-      executionMode === "HOSTED" ? HOSTED_PROXY_SAFE_MAX_WAIT_MS : null,
-      hostSurface,
-    ),
-    hostSurface,
+  const operations = createMcpOperations(
+    oauthContext,
+    abortSignal,
+    hasCredentials,
+    executionMode === "HOSTED" ? HOSTED_PROXY_SAFE_MAX_WAIT_MS : null,
+    pluginProfile !== "VIDEOGEN" ? "CHATGPT_APP" : hostSurface,
   );
+  if (pluginProfile !== "VIDEOGEN") {
+    registerSpecialistMediaTools(server, getClient, operations, pluginProfile);
+  } else {
+    registerTools(server, getClient, executionMode, operations, hostSurface);
+  }
+  if (hostSurface === "CHATGPT_APP" || pluginProfile !== "VIDEOGEN") {
+    registerAccountManagementLink(server);
+  }
 
   const connect = server.connect.bind(server);
   server.connect = async (transport) => {

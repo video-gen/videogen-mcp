@@ -1,19 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolveMcpUpstreamClientId } from "./resolveMcpUpstreamClientId";
+import {
+  MCP_AI_VIDEO_GENERATOR_PATH,
+  MCP_CHATGPT_PATH,
+  MCP_CLAUDE_PATH,
+} from "./oauthProtectedResource";
 
-test("resolveMcpUpstreamClientId forces chatgpt on the ChatGPT Apps path", () => {
+for (const path of [MCP_CHATGPT_PATH, MCP_AI_VIDEO_GENERATOR_PATH]) {
+  void test(`resolveMcpUpstreamClientId forces chatgpt on ${path}`, () => {
+    assert.equal(
+      resolveMcpUpstreamClientId({
+        mcpPath: path,
+        requestUrl: `${path}?vg_client=cursor`,
+        requestHeaders: { "x-videogen-client": "raycast" },
+      }),
+      "chatgpt",
+    );
+  });
+}
+
+void test("resolveMcpUpstreamClientId forces claude on /mcp/claude", () => {
   assert.equal(
     resolveMcpUpstreamClientId({
-      mcpPath: "/mcp/chatgpt",
-      requestUrl: "/mcp/chatgpt?vg_client=cursor",
+      mcpPath: MCP_CLAUDE_PATH,
+      requestUrl: `${MCP_CLAUDE_PATH}?vg_client=cursor`,
       requestHeaders: { "x-videogen-client": "raycast" },
     }),
-    "chatgpt",
+    "claude",
   );
 });
 
-test("resolveMcpUpstreamClientId prefers the X-VideoGen-Client header", () => {
+void test("resolveMcpUpstreamClientId prefers the X-VideoGen-Client header", () => {
   assert.equal(
     resolveMcpUpstreamClientId({
       mcpPath: "/mcp",
@@ -24,7 +42,7 @@ test("resolveMcpUpstreamClientId prefers the X-VideoGen-Client header", () => {
   );
 });
 
-test("resolveMcpUpstreamClientId falls back to vg_client query param", () => {
+void test("resolveMcpUpstreamClientId falls back to vg_client query param", () => {
   assert.equal(
     resolveMcpUpstreamClientId({
       mcpPath: "/mcp",
@@ -35,7 +53,7 @@ test("resolveMcpUpstreamClientId falls back to vg_client query param", () => {
   );
 });
 
-test("resolveMcpUpstreamClientId ignores unknown client ids", () => {
+void test("resolveMcpUpstreamClientId ignores unknown client ids", () => {
   assert.equal(
     resolveMcpUpstreamClientId({
       mcpPath: "/mcp",
@@ -46,7 +64,7 @@ test("resolveMcpUpstreamClientId ignores unknown client ids", () => {
   );
 });
 
-test("resolveMcpUpstreamClientId ignores unknown vg_client when header is absent", () => {
+void test("resolveMcpUpstreamClientId ignores unknown vg_client when header is absent", () => {
   assert.equal(
     resolveMcpUpstreamClientId({
       mcpPath: "/mcp",
@@ -57,7 +75,7 @@ test("resolveMcpUpstreamClientId ignores unknown vg_client when header is absent
   );
 });
 
-test("resolveMcpUpstreamClientId defaults to mcp", () => {
+void test("resolveMcpUpstreamClientId defaults to mcp", () => {
   assert.equal(
     resolveMcpUpstreamClientId({
       mcpPath: "/mcp",

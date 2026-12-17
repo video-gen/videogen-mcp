@@ -10,6 +10,8 @@ Find the hosted server on [Smithery](https://smithery.ai/servers/videogen/videog
 
 ## ChatGPT
 
+VideoGen and AI Video Generator use the same full `/mcp/chatgpt` endpoint, including native `import_file` and `get_file_import` attachment tools. The separate Background Remover uses `/mcp/chatgpt/background-remover`: only image/video background removal and necessary file/account/execution helpers, with only a compact completed-media preview resource. Its native `import_file` accepts a selected ChatGPT attachment and starts an asynchronous import through the isolated media worker; `get_file_import` returns its status and actual file ID. Other tools are unregistered on that endpoint. AI Image Generator uses `/mcp/chatgpt/ai-image-generator`: only still-image generation, upscaling, background removal, native attachment imports, and supporting account/file/status/existing-reference tools. It has a compact completed-image preview resource, with no full-application or video handlers. Both specialists recommend VideoGen (videogen.io) for video work beyond their capabilities; Background Remover retains video background removal. The standard `/mcp` surface is unchanged.
+
 The hosted plugin's `open_home` embeds the entire existing VideoGen frontend at
 `/chatgpt/`. Its normal navigation, composers, assistants, example actions,
 account dialogs, onboarding, media library and editor remain available. The
@@ -26,7 +28,7 @@ Third-party sign-in and payment behavior must be verified in the actual host.
 
 Deploy **frontend and MCP** through the normal release process, then rescan the
 plugin. The new home resource URI avoids incompatible cached widget HTML. Run
-actual ChatGPT sign-in, project editing and export QA before submitting 2.5.3.
+actual ChatGPT sign-in, project editing and export QA before submission.
 The separate ChatGPT attachment uploader retains its device picker and optional
 ChatGPT library action.
 The MCP discovery icon uses the dedicated, vertically centered
@@ -51,7 +53,7 @@ It ships in two transports. Tool surface is the same except for the internal-tes
 - **Local (stdio)** — the client launches `@videogen/mcp` as a subprocess and reads the key from `VIDEOGEN_API_KEY`.
 - **Remote (Streamable HTTP)** — a hosted, multi-tenant HTTP server. Clients connect over the network and authenticate per request with `Authorization: Bearer <api-key>`; no key lives on the server.
 
-**Host surfaces (remote):** `/mcp` (and stdio) is the **STANDARD** surface: when the user is out of credits or needs a plan feature, tools and guidance walk them into `get_app_deep_link` (`OPEN_UPGRADE` / `OPEN_PURCHASE_CREDITS` / `OPEN_ENABLE_TOP_UPS`). `/mcp/chatgpt` is an **internal-testing** ChatGPT Apps surface for the public plugin: those commerce deep links are omitted, billing errors are rewritten to “manage your VideoGen account,” and copy never says purchase / buy / upgrade / top-ups (OpenAI Plugins digital-goods policy). See `.cursor/rules/chatgpt-mcp-no-commerce.mdc` and `mcp/src/hostSurface.ts`.
+**Host surfaces (remote):** Standard MCP and stdio use `get_app_deep_link` for billing. The ChatGPT surface returns a primary VideoGen account link on structured credit or feature-access failures. The link opens the VideoGen modal with the original display message and the credit action or plan requirement. For general account, quality, usage, or website questions, `get_account_management_link` returns the generic account link. See `.cursor/rules/chatgpt-mcp-no-commerce.mdc` and `mcp/src/hostSurface.ts`.
 
 This is distinct from the hosted **documentation** MCP at `https://docs.videogen.io/_mcp/server`, which only lets clients read the API docs. This server actually _executes_ the API.
 
@@ -89,7 +91,7 @@ The remote server:
 - Reads the API key or OAuth access token from the `Authorization: Bearer` header. The standard `/mcp` endpoint requires credentials for every request and returns `401` with a `WWW-Authenticate` challenge to start OAuth. The internal-testing `/mcp/chatgpt` endpoint serves tool discovery unauthenticated and returns its OAuth challenge on a protected tool result because ChatGPT does not start OAuth from the standard transport challenge. The credential is forwarded only to the VideoGen API and never stored.
 - Exposes `GET /health` for load-balancer / Cloud Run startup probes.
 - Handles CORS preflight (`OPTIONS`) so browser-based clients can connect.
-- Supports three upload paths. For small assets (images, logos, short audio), `upload_file` takes base64-encoded contents inline (`fileData`). For large files, `create_file_upload` returns `{ fileId, uploadUrl }`; the client `PUT`s the raw bytes to that short-lived pre-signed URL (no `Authorization` header) and then calls `get_file` with `{ fileId, wait: true }` to wait for processing. On the internal-testing `/mcp/chatgpt` surface, `open_uploader` renders an in-chat upload widget so the user can pick a file directly, or pass photos they already attached (`files`). The widget itself calls `create_file_upload`, `PUT`s the bytes client-side, and reports back only the resulting `vg_file_...` id, so the pre-signed URL is never surfaced to the model. On that surface `upload_file` and `create_file_upload` are hidden from the model (`ui.visibility` is `app` only): a filename does not upload a ChatGPT attachment, and the server never fetches the attachment URL. Either way you get a `vg_file_...` id to pass to other tools. The local (stdio) server instead uploads by local `filePath`. (The server never fetches a caller-supplied URL, so there is no SSRF surface.)
+- Supports three upload paths. For small assets (images, logos, short audio), `upload_file` takes base64-encoded contents inline (`fileData`). For large files, `create_file_upload` returns `{ fileId, uploadUrl }`; the client `PUT`s the raw bytes to that short-lived pre-signed URL (no `Authorization` header) and then calls `get_file` with `{ fileId, wait: true }` to wait for processing. On the internal-testing `/mcp/chatgpt` surface, `open_uploader` renders an in-chat upload widget so the user can pick a file directly, and report its completed file ID. Already selected ChatGPT attachments use `import_file`, followed by `get_file_import` until succeeded, through the isolated importer shared by all four ChatGPT profiles. The widget itself calls `create_file_upload`, `PUT`s the bytes client-side, and reports back only the resulting `vg_file_...` id, so the pre-signed URL is never surfaced to the model. On that surface `upload_file` and `create_file_upload` are hidden from the model (`ui.visibility` is `app` only): a filename does not upload a ChatGPT attachment, and the MCP handler never fetches attachment bytes. Either way you get a `vg_file_...` id to pass to other tools. The local (stdio) server instead uploads by local `filePath`. (Native attachment imports use an allowlisted, bounded download in the isolated worker for all four ChatGPT profiles. Other public video URL imports retain their existing guarded worker path.)
 
 ### Local (stdio) — Cursor / Claude Desktop
 
@@ -145,7 +147,7 @@ Delegate project work to the same durable assistant used in the app. Reuse `get_
 
 `upload_file`, `create_file_upload`, `get_file`, `list_files`, `open_uploader`
 
-`open_uploader` is a widget on the **internal-testing** `/mcp/chatgpt` surface (remote server only): it renders an in-chat file picker (a React component served as an MCP UI resource) so a ChatGPT user can attach a file without pasting a link. Pass photos already attached in the chat as `files`. It is a no-op on clients that don't render MCP Apps UI. Those use `upload_file` / `create_file_upload` instead. ChatGPT users should use the [public VideoGen plugin](https://chatgpt.com/plugins/plugin_asdk_app_6a7632963b6c8191b3da907392ba6676).
+`open_uploader` is a widget on the **internal-testing** `/mcp/chatgpt` surface (remote server only): it renders an in-chat file picker (a React component served as an MCP UI resource) so a ChatGPT user can attach a file without pasting a link. For selected ChatGPT attachments, use `import_file` and poll `get_file_import` until succeeded. Passing attachments to `open_uploader` returns an explicit redirect to those tools instead of an empty ready widget. It is a no-op on clients that don't render MCP Apps UI. Those use `upload_file` / `create_file_upload` instead. ChatGPT users should use the [public VideoGen plugin](https://chatgpt.com/plugins/plugin_asdk_app_6a7632963b6c8191b3da907392ba6676).
 
 ### Entities
 
@@ -161,14 +163,11 @@ Create ACTOR / PRODUCT / VISUAL*STYLE entities, attach uploaded image references
 
 Operational manuals exposed as MCP resources and mirror tools (no API credential required):
 
-| Resource URI                    | Mirror tool                       |
-| ------------------------------- | --------------------------------- |
-| `guidance://getting-started`    | `get_getting_started_guidance`    |
-| `guidance://async-tasks`        | `get_async_tasks_guidance`        |
-| `guidance://workflows`          | `get_workflows_guidance`          |
-| `guidance://tools-vs-workflows` | `get_tools_vs_workflows_guidance` |
+| Resource URI                 | Mirror tool                    |
+| ---------------------------- | ------------------------------ |
+| `guidance://getting-started` | `get_getting_started_guidance` |
 
-Call the matching `get_*_guidance` tool before non-trivial setup, polling, workflow/video-edits/export, or tools-vs-workflows decisions. Many hosts never auto-attach resources; the tools are the reliable path. Content is grounded in the public docs at [docs.videogen.io](https://docs.videogen.io) but written for MCP tool usage (including hosted wait caps).
+Call `get_getting_started_guidance` when connecting and before the first generation. It covers which tool to use (default: `prompt_to_video_clip`), polling, delivery, video edits, uploads, entities, and the in-app assistant. Many hosts never auto-attach resources; the tools are the reliable path. Content is grounded in the public docs at [docs.videogen.io](https://docs.videogen.io) but written for MCP tool usage (including hosted wait caps).
 
 Creative MCP tools expose user intent rather than the lower-level developer API request shape. Use `style` for a full, strict visual-style paragraph (medium, texture, palette, then a simple composition lock) and `aspectRatio` (`{ width, height }` units, e.g. `{ width: 16, height: 9 }`) for output dimensions. Omitted workflow styles use the app Realistic look (`Photorealistic photograph, natural lighting`). Do not pass a short label such as `watercolor`. Image models pack the frame with text, charts, and diagrams unless the style keeps the picture simple. `start_video_edits` takes an explicit `editableVideoId` and ordered `videoEdits` objects from the public operation schema, including `ENABLE_CAPTIONS`, `ADD_TRANSITIONS`, `CONVERT_IMAGES_TO_VIDEOS`, and `ADD_ZOOM`. `CONVERT_IMAGES_TO_VIDEOS` generates AI video clips from stills (expensive). `ADD_ZOOM` is cheap Ken Burns camera motion. `watermarkMode` and `endScreenMode` are not exposed; MCP always sends `AUTO` (Free-plan output includes the VideoGen watermark; VideoGen Pro removes it).
 

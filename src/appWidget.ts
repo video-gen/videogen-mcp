@@ -2,18 +2,26 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildAppDeepLinkUrl } from "./appDeepLink";
+import {
+  getVideogenEnvironmentForBaseUrl,
+  readBaseUrl,
+  type VideogenEnvironment,
+} from "./env";
 
 /**
- * Versioned resource URI so hosts do not reuse the pre-handshake upload bundle.
+ * Versioned resource URI so hosts refresh the upload bundle and its policy.
  */
-export const UPLOAD_WIDGET_URI = "ui://widget/videogen-upload-v3.html";
+export const UPLOAD_WIDGET_URI = "ui://widget/videogen-upload-v4.html";
 
 /**
  * Inline media preview for generation / export / file tool results (images,
- * videos, audio). v3 also registers the first-party Open in app target.
+ * videos, audio) and VideoGen account handoffs.
  */
 export const MEDIA_PREVIEW_WIDGET_URI =
-  "ui://widget/videogen-media-preview-v3.html";
+  "ui://widget/videogen-media-preview-v6.html";
+
+/** Same card bundle, restricted to the account link without media/network access. */
+export const ACCOUNT_CTA_WIDGET_URI = "ui://widget/videogen-account-v1.html";
 
 export const HOME_WIDGET_URI = "ui://widget/videogen-app-v4.html";
 
@@ -31,53 +39,6 @@ export const WIDGET_MIME_TYPE = "text/html;profile=mcp-app";
 export const WIDGET_DOMAIN = "https://mcp.videogen.io";
 
 /**
- * Hosts that signed media / upload URLs may come from. Must stay in sync with
- * developer-API download + thumbnail URL origins (see `storageFileSource.ts`,
- * Mux / Cloudflare Images / R2 helpers, and deprecated workspace GCS CDN).
- *
- * Categories:
- * - Mux (default + VideoGen DNS-mapped)
- * - Cloudflare Images delivery + per-env download Workers
- * - Cloudflare R2 (signed S3 API + public-preview buckets)
- * - GCS / deprecated workspace CDN
- */
-const MEDIA_RESOURCE_DOMAINS = [
-  // Mux — default hosts (non-prod signed + any env still on mux.com)
-  "https://stream.mux.com",
-  "https://image.mux.com",
-  // Mux — VideoGen DNS-mapped hosts (prod / template library)
-  "https://stream.media.videogen.io",
-  "https://image.media.videogen.io",
-  // Cloudflare Images — inline signed / public delivery
-  "https://imagedelivery.net",
-  // Cloudflare Images — Content-Disposition download Workers
-  "https://image-download.videogen.io",
-  "https://image-download-prod.videogen.io",
-  "https://image-download-prerelease.videogen.io",
-  "https://image-download-dev.videogen.io",
-  "https://image-download-local.videogen.io",
-  // Cloudflare R2 — storage-file download Workers (prod on videogen.io;
-  // local / DEV / PRERELEASE on Sandbox videogen-sandbox.io)
-  "https://storage-download.videogen.io",
-  "https://storage-download-prod.videogen.io",
-  "https://storage-download-prerelease.videogen-sandbox.io",
-  "https://storage-download-dev.videogen-sandbox.io",
-  "https://storage-download-local.videogen-sandbox.io",
-  // Cloudflare R2 — pre-signed object URLs
-  "https://*.r2.cloudflarestorage.com",
-  // Cloudflare R2 — public stock-music bucket
-  "https://music.videogen.io",
-  // Cloudflare R2 — public-preview bucket custom / r2.dev hosts
-  "https://public-previews.videogen.io",
-  "https://*.r2.dev",
-  // GCS signed URLs (still used for some workspace / asset paths)
-  "https://storage.googleapis.com",
-  "https://*.googleapis.com",
-  // Deprecated workspace storage CDN (GCS fronted; still referenced in old files)
-  "https://workspace-storage.videogen.io",
-] as const;
-
-/**
  * Content Security Policy for the upload widget iframe. `connectDomains` is the
  * network capability it needs: PUTs to the pre-signed storage URL from
  * `create_file_upload` (Cloudflare R2), and browser fetches of ChatGPT
@@ -91,32 +52,63 @@ export const getUploadWidgetCsp = (): WidgetCsp => ({
     "https://oaiusercontent.com",
   ],
   resourceDomains: [],
-  /**
-   * ChatGPT-only: allowlist for `window.openai.openExternal` (safe-link skip).
-   * Not expressible on `_meta.ui.csp` — must live under `openai/widgetCSP`.
-   */
-  redirectDomains: [...MEDIA_RESOURCE_DOMAINS, getVideogenAppOrigin()],
+  // Uploads use the host bridge and fetch; this widget never opens external links.
+  redirectDomains: [],
 });
 
 /** The app origin for this server's environment, so other environments' apps are never allowlisted. */
 export const getVideogenAppOrigin = (): string =>
-  new URL(buildAppDeepLinkUrl({ type: "NAVIGATE", destination: "HOME" })).origin;
+  new URL(buildAppDeepLinkUrl({ type: "NAVIGATE", destination: "HOME" }))
+    .origin;
 
 /**
- * Media preview loads signed download / thumbnail / video URLs as img/video/audio
- * `src`, so those hosts must be in `resourceDomains`. Workspace file downloads
- * are GCS or Mux signed URLs; upload PUTs (and some assets) use R2.
+ * show_media_preview fetches hydrated file IDs, not arbitrary URLs. The API's
+ * download/thumbnail fields use the current environment's download Workers,
+ * image CDN, and media CDN. Keep exact legacy GCS origins for older files.
+ * Raw R2 preview/PUT URLs and public-preview buckets are not used by this card.
  *
  * `redirectDomains` is only for `openExternal` — the Open button goes to the
  * VideoGen Media page (`/media?storageFileId=…`), not signed storage URLs
  * (hosts append query params and break signatures). See
  * `.cursor/rules/no-signed-storage-urls-in-external-widgets.mdc`.
  */
-export const getMediaPreviewWidgetCsp = (): WidgetCsp => ({
-  connectDomains: [],
-  resourceDomains: [...MEDIA_RESOURCE_DOMAINS],
-  redirectDomains: [getVideogenAppOrigin()],
-});
+const MEDIA_PREVIEW_WORKER_ORIGINS: Record<VideogenEnvironment, readonly string[]> = {
+  PROD: [
+    "https://storage-download.videogen.io",
+    "https://storage-download-prod.videogen.io",
+    "https://image-download.videogen.io",
+    "https://image-download-prod.videogen.io",
+  ],
+  PRERELEASE: [
+    "https://storage-download-prerelease.videogen-sandbox.io",
+    "https://image-download-prerelease.videogen.io",
+  ],
+  DEV: [
+    "https://storage-download-dev.videogen-sandbox.io",
+    "https://image-download-dev.videogen.io",
+  ],
+  LOCAL: [
+    "https://storage-download-local.videogen-sandbox.io",
+    "https://image-download-local.videogen.io",
+  ],
+};
+
+export const getMediaPreviewWidgetCsp = (): WidgetCsp => {
+  const environment = getVideogenEnvironmentForBaseUrl({ baseUrl: readBaseUrl() });
+  return {
+    connectDomains: [],
+    resourceDomains: [
+      ...MEDIA_PREVIEW_WORKER_ORIGINS[environment],
+      ...(environment === "PROD"
+        ? ["https://stream.media.videogen.io", "https://image.media.videogen.io"]
+        : ["https://stream.mux.com", "https://image.mux.com"]),
+      "https://imagedelivery.net",
+      "https://storage.googleapis.com",
+      "https://workspace-storage.videogen.io",
+    ],
+    redirectDomains: [getVideogenAppOrigin()],
+  };
+};
 
 type WidgetCsp = {
   connectDomains: readonly string[];

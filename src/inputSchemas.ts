@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MIN_POLL_INTERVAL_MS } from "./operations";
 export {
   exportProjectInputSchema,
   dubVideoInputSchema,
@@ -103,7 +104,7 @@ const STANDARD_DEEP_LINK_DESTINATION_DESCRIBE =
   "Required for NAVIGATE. In-app keys like PROJECTS, BILLING_SETTINGS, SUPPORT; or HELP_CENTER / API_DOCS.";
 
 const CHATGPT_APP_DEEP_LINK_DESTINATION_DESCRIBE =
-  "Required for NAVIGATE. In-app keys like PROJECTS, TEAM, SUPPORT; or HELP_CENTER / API_DOCS. Do not use billing destinations. For credits or account access, tell the user to open https://app.videogen.io and manage their VideoGen account.";
+  "Required for NAVIGATE. In-app keys like PROJECTS, TEAM, SUPPORT; or HELP_CENTER / API_DOCS. For account help use get_account_management_link.";
 
 const buildAppDeepLinkInputSchema = ({
   actions,
@@ -411,10 +412,10 @@ export const getFileInputSchema = {
   pollIntervalMs: z
     .number()
     .int()
-    .positive()
+    .min(MIN_POLL_INTERVAL_MS)
     .optional()
     .describe(
-      "Time between readiness checks in milliseconds when wait is true. Omit to poll every 3000 milliseconds.",
+      `Time between readiness checks in milliseconds when wait is true (minimum ${MIN_POLL_INTERVAL_MS} milliseconds). Omit to poll every 3000 milliseconds.`,
     ),
   timeoutMs: z
     .number()

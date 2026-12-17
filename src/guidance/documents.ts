@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { formatMcpAiStylePresetExamplesMarkdown } from "../adapters/aiStylePresetExamples";
 import {
   CHATGPT_APP_CREDITS_GUIDANCE,
+  CLAUDE_APP_CREDITS_GUIDANCE,
   type McpHostSurface,
   STANDARD_MCP_CREDITS_GUIDANCE,
 } from "../hostSurface";
@@ -55,7 +56,12 @@ const STANDARD_UPLOAD_GUIDANCE = `- **ChatGPT (hosted)**: call \`open_uploader\`
 - **Hosted remote**: \`upload_file\` with inline base64 for small files, or \`create_file_upload\` then \`PUT\` bytes to the returned URL, then \`get_file\` with \`wait: true\`.
 - **Local stdio**: \`upload_file\` with a local \`filePath\`.`;
 
-const CHATGPT_APP_UPLOAD_GUIDANCE = `- Call \`open_uploader\` to import a photo or file. For files the user selected for the current VideoGen task, pass each attachment in \`files\`. Ask which files to use if unclear. Omit \`files\` to open the picker. A filename is not the file and does not upload it.`;
+const CHATGPT_APP_UPLOAD_GUIDANCE = `- For a user-selected ChatGPT attachment, call \`import_file\` with that attachment, then poll \`get_file_import\` until succeeded. Use the returned \`fileId\`; stop on failed or cancelled. Never restart a pending import or treat a filename as uploaded bytes.
+- Call \`open_uploader\` without \`files\` only when the user needs to choose a file from their device. Wait for its actual uploaded file ID, not its launch status.`;
+
+const CLAUDE_APP_UPLOAD_GUIDANCE = `- **Small files (up to 2 MB)**: call \`upload_file\` with inline base64 bytes.
+- **Larger files**: call \`create_file_upload\`, \`PUT\` the raw bytes to the returned pre-signed URL without an \`Authorization\` header, then call \`get_file\` with \`wait: true\`.
+- **If the host cannot transfer attachment bytes**: ask the user to upload the file in VideoGen (\`get_app_deep_link\` with \`NAVIGATE\` → \`MEDIA\`), then reference it via \`list_files\`. Never treat a filename as an uploaded \`fileId\`.`;
 
 const AI_STYLE_EXAMPLES_BLOCK_PATTERN =
   /<!-- mcp-ai-style-examples -->[\s\S]*?<!-- \/mcp-ai-style-examples -->/;
@@ -72,7 +78,7 @@ export const applyAiStylePresetExamples = ({
   );
 };
 
-/** Swaps the getting-started credits block for STANDARD vs ChatGPT Apps policy. */
+/** Swaps the getting-started credits block for STANDARD, ChatGPT Apps, and Claude policy. */
 export const applyHostSurfaceCreditsGuidance = ({
   markdown,
   hostSurface,
@@ -80,10 +86,16 @@ export const applyHostSurfaceCreditsGuidance = ({
   markdown: string;
   hostSurface: McpHostSurface;
 }): string => {
-  const replacement =
-    hostSurface === "CHATGPT_APP"
-      ? CHATGPT_APP_CREDITS_GUIDANCE
-      : STANDARD_MCP_CREDITS_GUIDANCE;
+  const replacement = (() => {
+    switch (hostSurface) {
+      case "CHATGPT_APP":
+        return CHATGPT_APP_CREDITS_GUIDANCE;
+      case "CLAUDE_APP":
+        return CLAUDE_APP_CREDITS_GUIDANCE;
+      case "STANDARD":
+        return STANDARD_MCP_CREDITS_GUIDANCE;
+    }
+  })();
 
   if (!CREDITS_GUIDANCE_BLOCK_PATTERN.test(markdown)) {
     throw new Error(
@@ -94,7 +106,7 @@ export const applyHostSurfaceCreditsGuidance = ({
   return markdown.replace(CREDITS_GUIDANCE_BLOCK_PATTERN, replacement);
 };
 
-/** Swaps upload instructions so ChatGPT is not told to call tools that cannot see attachments. */
+/** Swaps upload instructions per host surface. */
 export const applyHostSurfaceUploadGuidance = ({
   markdown,
   hostSurface,
@@ -102,10 +114,16 @@ export const applyHostSurfaceUploadGuidance = ({
   markdown: string;
   hostSurface: McpHostSurface;
 }): string => {
-  const replacement =
-    hostSurface === "CHATGPT_APP"
-      ? CHATGPT_APP_UPLOAD_GUIDANCE
-      : STANDARD_UPLOAD_GUIDANCE;
+  const replacement = (() => {
+    switch (hostSurface) {
+      case "CHATGPT_APP":
+        return CHATGPT_APP_UPLOAD_GUIDANCE;
+      case "CLAUDE_APP":
+        return CLAUDE_APP_UPLOAD_GUIDANCE;
+      case "STANDARD":
+        return STANDARD_UPLOAD_GUIDANCE;
+    }
+  })();
 
   if (!UPLOAD_GUIDANCE_BLOCK_PATTERN.test(markdown)) {
     throw new Error(
@@ -124,42 +142,12 @@ const BASE_GUIDANCE_DOCUMENTS: readonly Omit<GuidanceDocument, "markdown">[] = [
     toolName: "get_getting_started_guidance",
     title: "Getting started guidance",
     description:
-      "How to authenticate, verify with get_me, introduce VideoGen with workflow example prompts, choose workflows vs media tools, and follow VideoGen id conventions. Call when connecting, onboarding, the user asks what VideoGen can do, or how to set up the API or MCP.",
-  },
-  {
-    id: "async-tasks",
-    uri: "guidance://async-tasks",
-    resourceName: "async_tasks_guidance",
-    toolName: "get_async_tasks_guidance",
-    title: "Async tasks guidance",
-    description:
-      "How to handle async workflows, tool executions, and exports: statuses, hosted vs local wait caps, polling with get_* tools, and when webhooks apply outside MCP. Call before polling or when a start tool returns a still-running snapshot.",
-  },
-  {
-    id: "workflows",
-    uri: "guidance://workflows",
-    resourceName: "workflows_guidance",
-    toolName: "get_workflows_guidance",
-    title: "Workflows guidance",
-    description:
-      "Canonical run → edit → export flow and when to use each workflow tool. Prefer script_to_video for longer narrated / informational videos; keep storyboard_to_video to ≤3 scenes unless the user asks for more. Call before starting a full video project.",
-  },
-  {
-    id: "tools-vs-workflows",
-    uri: "guidance://tools-vs-workflows",
-    resourceName: "tools_vs_workflows_guidance",
-    toolName: "get_tools_vs_workflows_guidance",
-    title: "Tools vs workflows guidance",
-    description:
-      "When to use standalone media tools (automatic model routing for a single asset) versus workflows (full editable professional video). Call when choosing between generate_* tools and workflow tools.",
+      "How to verify the connection, which tool to use for a video (default: prompt_to_video_clip), how long generation takes and how to poll, how to deliver and polish results, uploads, entities, and the in-app assistant. Call when connecting, before the first generation, or when the user asks what VideoGen can do.",
   },
 ];
 
 const GUIDANCE_MARKDOWN_BY_ID: Record<string, string> = {
   "getting-started": loadMarkdown("getting-started.md"),
-  "async-tasks": loadMarkdown("async-tasks.md"),
-  workflows: loadMarkdown("workflows.md"),
-  "tools-vs-workflows": loadMarkdown("tools-vs-workflows.md"),
 };
 
 export const getGuidanceDocuments = ({
@@ -173,28 +161,20 @@ export const getGuidanceDocuments = ({
       throw new Error(`Missing guidance markdown for ${doc.id}`);
     }
 
-    const markdown = (() => {
-      if (doc.id === "getting-started") {
-        return applyHostSurfaceUploadGuidance({
-          markdown: applyHostSurfaceCreditsGuidance({
-            markdown: rawMarkdown,
-            hostSurface,
-          }),
+    const markdown = applyAiStylePresetExamples({
+      markdown: applyHostSurfaceUploadGuidance({
+        markdown: applyHostSurfaceCreditsGuidance({
+          markdown: rawMarkdown,
           hostSurface,
-        });
-      }
-
-      if (doc.id === "workflows") {
-        return applyAiStylePresetExamples({ markdown: rawMarkdown });
-      }
-
-      return rawMarkdown;
-    })();
+        }),
+        hostSurface,
+      }),
+    });
 
     return {
       ...doc,
       markdown:
-        doc.id === "getting-started" && hostSurface === "STANDARD"
+        hostSurface === "STANDARD"
           ? `${markdown}\n\n${loadMarkdown("billing.md")}`
           : markdown,
     };

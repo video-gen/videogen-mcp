@@ -11,6 +11,7 @@ import { registerAppDeepLinkTool } from "./tools/appDeepLink";
 import { registerAssistantTools } from "./tools/assistant";
 import { registerEntityTools } from "./tools/entities";
 import { registerFileTools } from "./tools/files";
+import { registerChatgptAttachmentTools } from "./tools/chatgptAttachments";
 import { registerFileUrlImportTools } from "./tools/fileUrlImports";
 import { registerHomeWidget } from "./tools/homeWidget";
 import { registerMediaPreviewWidget } from "./tools/mediaPreviewWidget";
@@ -45,11 +46,19 @@ export function registerTools(
   registerBillingTools(server, getClient, operations, hostSurface);
   registerAppDeepLinkTool(server, hostSurface);
 
-  // ChatGPT App widgets need the MCP Apps host bridge (`window.openai`), which
-  // only the HOSTED (Streamable HTTP) transport is reached through.
+  // Inline UI widgets need the MCP Apps host bridge, which only the HOSTED
+  // (Streamable HTTP) transport is reached through. Claude (`CLAUDE_APP`) omits
+  // ChatGPT-specific `window.openai` widgets (`open_home`, `open_uploader`,
+  // `import_file`) while keeping `MEDIA_PREVIEW_WIDGET_URI` for media previews
+  // and direct upgrade/credit CTAs via `ui/open-link`.
   if (executionMode === "HOSTED") {
-    registerHomeWidget(server);
-    registerUploadWidget(server, hostSurface);
+    if (hostSurface === "CHATGPT_APP") {
+      registerChatgptAttachmentTools(server, getClient, operations);
+    }
+    if (hostSurface !== "CLAUDE_APP") {
+      registerHomeWidget(server);
+      registerUploadWidget(server, hostSurface);
+    }
     registerMediaPreviewWidget(server);
   }
 }

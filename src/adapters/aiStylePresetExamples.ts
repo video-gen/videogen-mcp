@@ -111,7 +111,7 @@ export const formatMcpAiStylePresetExamplesMarkdown = (): string => {
 };
 
 export const MCP_AI_STYLE_FIELD_DESCRIPTION = [
-  "Visual style for generated images: a full, strict paragraph describing medium, texture, palette, and composition. Copy a full app default from get_workflows_guidance, or describe a custom look. Omit for the Realistic default.",
+  "Visual style for generated images: a full, strict paragraph describing medium, texture, palette, and composition. Copy a full app default from get_getting_started_guidance, or describe a custom look. Omit for the Realistic default.",
   "Image models can add extra objects, text, charts, diagrams, tables, and labels. To keep the picture simple, include this composition lock verbatim:",
   MCP_AI_STYLE_COMPOSITION_LOCK,
 ].join("\n");

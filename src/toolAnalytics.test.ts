@@ -81,6 +81,7 @@ void test("hosted analytics uses the existing bearer only for our receiver and n
     assert.deepEqual(options.headers, {
       authorization: "Bearer synthetic-token",
       "content-type": "application/json",
+      "user-agent": "videogen-mcp (cursor)",
       "x-videogen-client": "cursor",
     });
     assert.ok(typeof options.body === "string");
@@ -100,7 +101,7 @@ void test("hosted analytics uses the existing bearer only for our receiver and n
 void test("network failure in the hosted sender fails open and omits error details", async (t) => {
   t.mock.method(globalThis, "fetch", () => Promise.reject(new TypeError("synthetic-private-token")));
   const diagnostics: string[] = [];
-  t.mock.method(process.stderr, "write", (chunk: string) => {
+  t.mock.method(process.stdout, "write", (chunk: string) => {
     diagnostics.push(chunk);
     return true;
   });
@@ -111,5 +112,12 @@ void test("network failure in the hosted sender fails open and omits error detai
       inputReferences: {}, outputReferences: {},
     },
   });
-  assert.deepEqual(diagnostics, ["[videogen-mcp] Failed to send tool analytics.\n"]);
+  assert.equal(diagnostics.length, 1);
+  const parsed = z
+    .object({ severity: z.string(), service: z.string(), message: z.string() })
+    .parse(JSON.parse(diagnostics[0] ?? ""));
+  assert.equal(parsed.severity, "WARNING");
+  assert.equal(parsed.service, "videogen-mcp");
+  assert.equal(parsed.message, "Failed to send tool analytics.");
+  assert.equal((diagnostics[0] ?? "").includes("synthetic-private-token"), false);
 });

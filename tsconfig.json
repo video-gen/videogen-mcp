@@ -16,6 +16,8 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./tsconfig.tsbuildinfo",
     "stableTypeOrdering": true
   },
   "include": ["src/**/*.ts"],

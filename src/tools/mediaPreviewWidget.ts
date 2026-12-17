@@ -21,7 +21,7 @@ export function registerMediaPreviewWidget(server: McpServer): void {
   const resourceMeta = buildWidgetResourceMeta({
     csp: getMediaPreviewWidgetCsp(),
     widgetDescription:
-      "Inline preview of generated or exported VideoGen images, videos, and audio.",
+      "Compact inline preview of returned media or a primary VideoGen account link. When the card displays media, provide download links in the reply without embedding duplicate players or images.",
   });
 
   server.registerResource(

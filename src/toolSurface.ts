@@ -20,7 +20,9 @@ async function main(): Promise<void> {
     // Discovery never invokes a tool handler, so no credential is needed. This
     // factory exists only to satisfy the signature and must never be called.
     () => {
-      throw new Error("Tool handlers cannot run while listing the tool surface.");
+      throw new Error(
+        "Tool handlers cannot run while listing the tool surface.",
+      );
     },
     "HOSTED",
     // No OAuth context: it only adds `_meta.securitySchemes`, which is identical
@@ -30,12 +32,25 @@ async function main(): Promise<void> {
     null,
     true,
     "CHATGPT_APP",
+    null,
+    process.argv.includes("--background-remover")
+      ? "BACKGROUND_REMOVER"
+      : process.argv.includes("--ai-image-generator")
+        ? "AI_IMAGE_GENERATOR"
+        : "VIDEOGEN",
   );
 
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "videogen-tool-surface", version: SERVER_VERSION });
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client({
+    name: "videogen-tool-surface",
+    version: SERVER_VERSION,
+  });
 
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  await Promise.all([
+    server.connect(serverTransport),
+    client.connect(clientTransport),
+  ]);
 
   try {
     const { tools } = await client.listTools();

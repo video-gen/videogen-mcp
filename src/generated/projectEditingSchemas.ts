@@ -24,8 +24,7 @@ const crop = z
   })
   .strict()
   .refine(
-    (value) =>
-      value.xStartPct < value.xEndPct && value.yStartPct < value.yEndPct,
+    (value) => value.xStartPct < value.xEndPct && value.yStartPct < value.yEndPct,
     "Crop must have positive width and height.",
   );
 
@@ -46,10 +45,32 @@ const fontWeight = z.union([
 ]);
 const textAppearance = z
   .object({
-    fontFamily: z.string().min(1).max(200).optional(),
+    fontFamily: z
+      .string()
+      .min(1)
+      .max(200)
+      .describe(
+        "Supported Google Font name (e.g. Inter, Montserrat, Roboto, Poppins, Open Sans, Playfair Display).",
+      )
+      .optional(),
     fontSize: z.number().finite().min(1).max(1000).optional(),
     fontWeight: fontWeight.optional(),
     textColor: hexColor.optional(),
+    backgroundColor: hexColor
+      .nullable()
+      .optional()
+      .describe("Hex fill for caption/text background box, or null to disable background box."),
+    strokeColor: hexColor
+      .nullable()
+      .optional()
+      .describe("Hex color for text outline/stroke, or null to disable outline."),
+    strokeWeight: z
+      .number()
+      .finite()
+      .min(0)
+      .max(50)
+      .optional()
+      .describe("Outline/stroke weight in pixels (0 disables border/stroke)."),
   })
   .strict()
   .refine(
@@ -57,36 +78,17 @@ const textAppearance = z
     "Provide at least one text appearance setting.",
   );
 const filter = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("BLUR"), amount: z.number().finite().min(0).max(100) }).strict(),
   z
-    .object({
-      type: z.literal("BLUR"),
-      amount: z.number().finite().min(0).max(100),
-    })
+    .object({ type: z.literal("BRIGHTNESS"), amount: z.number().finite().min(0).max(1000) })
     .strict(),
+  z.object({ type: z.literal("CONTRAST"), amount: z.number().finite().min(0).max(1000) }).strict(),
   z
-    .object({
-      type: z.literal("BRIGHTNESS"),
-      amount: z.number().finite().min(0).max(1000),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal("CONTRAST"),
-      amount: z.number().finite().min(0).max(1000),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal("HUE_ROTATE"),
-      amount: z.number().finite().min(-360).max(360),
-    })
+    .object({ type: z.literal("HUE_ROTATE"), amount: z.number().finite().min(-360).max(360) })
     .strict(),
   z.object({ type: z.literal("INVERT"), amount: percentage }).strict(),
   z
-    .object({
-      type: z.literal("SATURATION"),
-      amount: z.number().finite().min(0).max(1000),
-    })
+    .object({ type: z.literal("SATURATION"), amount: z.number().finite().min(0).max(1000) })
     .strict(),
   z.object({ type: z.literal("SEPIA"), amount: percentage }).strict(),
 ]);
@@ -124,6 +126,7 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       sectionId: reference,
       summary: z.string().max(50_000),
     })
+    .describe("Update this section's summary draft. Requires outlineType TEXT_TO_SPEECH.")
     .strict(),
   z
     .object({
@@ -132,7 +135,7 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       text: z.string().max(50_000),
     })
     .describe(
-      "Update this section's narration draft. Existing generated audio is retained; this does not regenerate speech.",
+      "Update this section's narration draft. Requires outlineType TEXT_TO_SPEECH (for null outlineType, use SET_ASSET_TTS_TEXT or SET_CAPTION_WORD). Does not regenerate speech.",
     )
     .strict(),
   z
@@ -142,7 +145,7 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       direction: z.string().max(50_000),
     })
     .describe(
-      "Update the section's creative direction draft without generating media.",
+      "Update the section's creative direction draft without generating media. Requires a non-null outlineType.",
     )
     .strict(),
   z
@@ -152,7 +155,7 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       volume: z.number().finite().min(0).max(1),
     })
     .describe(
-      "Update the section's speech input volume. Does not regenerate already-produced audio.",
+      "Update the section's speech input volume. Requires outlineType TEXT_TO_SPEECH or SPEECH_TO_TEXT (use SET_ASSET_VOLUME for timeline audio assets). Does not regenerate audio.",
     )
     .strict(),
   z
@@ -162,7 +165,7 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       speed: z.number().finite().min(0.5).max(2),
     })
     .describe(
-      "Update the section's speech input speed without regenerating its audio.",
+      "Update the section's speech input speed without regenerating its audio. Requires outlineType TEXT_TO_SPEECH.",
     )
     .strict(),
   z
@@ -173,27 +176,52 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       endSeconds: seconds.nullable(),
     })
     .describe(
-      "Update the section's recorded-source input range. Does not regenerate or retime the existing timeline.",
+      "Update the section's recorded-source input range. Requires outlineType SPEECH_TO_TEXT. Does not regenerate or retime the existing timeline.",
+    )
+    .strict(),
+  z
+    .object({ type: z.literal("REPLACE_ASSET_MEDIA"), assetId: reference, fileId: reference })
+    .describe(
+      "Replace a SINGLE media asset using an accessible image, video or audio file. Keeps its timing and design; resets its source trim and prior generation provenance.",
     )
     .strict(),
   z
     .object({
-      type: z.literal("REPLACE_ASSET_MEDIA"),
-      assetId: reference,
-      fileId: reference,
+      type: z.literal("ADD_OVERLAY_MEDIA"),
+      sectionId: reference,
+      fileId: reference.describe("Accessible IMAGE or VIDEO file id."),
+      startSeconds: seconds
+        .optional()
+        .describe("Offset in seconds from the start of sectionId (defaults to 0)."),
+      durationSeconds: seconds
+        .positive()
+        .optional()
+        .describe(
+          "Overlay duration in seconds (defaults to the file's duration or the remaining time in sectionId).",
+        ),
+      volume: z
+        .number()
+        .finite()
+        .min(0)
+        .max(1)
+        .optional()
+        .describe("Audio volume 0..1 for video overlays (use 0 for silent b-roll cutaways)."),
+      position: position.optional(),
     })
     .describe(
-      "Replace the selected media asset using an accessible image, video or audio file. Keeps its timing and design; resets its source trim and prior generation provenance.",
+      "Overlay an accessible IMAGE or VIDEO file onto a new top visual layer in sectionId without altering existing layers or narration. Pass startSeconds (relative to sectionId start) and durationSeconds to position a cutaway cleanly, and volume: 0 to mute overlay audio. Immediate command.",
     )
     .strict(),
   z
     .object({
       type: z.literal("ADD_BACKGROUND_MUSIC"),
-      fileId: reference,
+      fileId: reference.describe("Accessible AUDIO file id."),
       volume: z.number().finite().min(0).max(1),
+      fadeInSeconds: z.number().finite().min(0).max(60).nullable().optional(),
+      fadeOutSeconds: z.number().finite().min(0).max(60).nullable().optional(),
     })
     .describe(
-      "Add a full-video music bed from an accessible audio file, preserving all existing audio. Remove existing tracks only by their explicit asset or layer ids.",
+      "Add a full-video music bed from an accessible audio file, preserving all existing audio. Applies a 2-second fade-out by default when fadeOutSeconds is omitted or null; pass 0 to disable. Remove existing tracks only by their explicit asset or layer ids.",
     )
     .strict(),
   z
@@ -206,6 +234,9 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       ),
       ripple: z.boolean(),
     })
+    .describe(
+      "Move a SINGLE asset to an unoccupied spot on destinationLayerId at timeSeconds (fails if other clips would be displaced to another layer).",
+    )
     .strict(),
   z
     .object({
@@ -233,11 +264,7 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z
-    .object({
-      type: z.literal("SET_ASSET_TEXT_STYLE"),
-      assetId: reference,
-      style: textAppearance,
-    })
+    .object({ type: z.literal("SET_ASSET_TEXT_STYLE"), assetId: reference, style: textAppearance })
     .strict(),
   z
     .object({
@@ -247,9 +274,7 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
         .array(filter)
         .max(7)
         .refine(
-          (filters) =>
-            new Set(filters.map((filter) => filter.type)).size ===
-            filters.length,
+          (filters) => new Set(filters.map((filter) => filter.type)).size === filters.length,
           "Each filter type may appear only once.",
         ),
     })
@@ -280,7 +305,13 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       type: z.literal("SET_ASSET_AUDIO_FADE"),
       assetId: reference,
       phase: z.enum(["ENTER", "EXIT"]),
-      durationSeconds: z.number().finite().min(0.01).max(60).nullable(),
+      durationSeconds: z
+        .number()
+        .finite()
+        .min(0.01)
+        .max(60)
+        .nullable()
+        .describe("Fade duration in seconds (0.01-60), or null to remove the fade (never 0)."),
     })
     .strict(),
   z
@@ -295,15 +326,18 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       type: z.literal("SET_SECTION_TRANSITION"),
       sectionId: reference,
       style: transitionStyle,
-      durationSeconds: seconds.min(0.01).max(10),
+      durationSeconds: seconds.min(0.01).max(10).describe("Duration in seconds (0.01-10)."),
     })
+    .describe(
+      "Set the outgoing transition from this section into the next section. Valid only on sections before the last section (never target the final section, which has no following section).",
+    )
     .strict(),
   z
     .object({
       type: z.literal("SET_ASSET_TRANSITION"),
       assetId: reference,
       style: transitionStyle,
-      durationSeconds: seconds.min(0.01).max(10),
+      durationSeconds: seconds.min(0.01).max(10).describe("Duration in seconds (0.01-10)."),
     })
     .strict(),
   z
@@ -312,7 +346,7 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       assetId: reference,
       phase: z.enum(["ENTER", "EXIT"]),
       style: animationStyle,
-      durationSeconds: seconds.min(0.01).max(10),
+      durationSeconds: seconds.min(0.01).max(10).describe("Duration in seconds (0.01-10)."),
     })
     .strict(),
   z
@@ -324,18 +358,10 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
     .strict(),
   z.object({ type: z.literal("SET_CAPTIONS"), enabled: z.boolean() }).strict(),
   z
-    .object({
-      type: z.literal("SET_ASSET_CAPTIONS"),
-      assetId: reference,
-      enabled: z.boolean(),
-    })
+    .object({ type: z.literal("SET_ASSET_CAPTIONS"), assetId: reference, enabled: z.boolean() })
     .strict(),
   z
-    .object({
-      type: z.literal("SET_ASSET_LOCKED"),
-      assetId: reference,
-      locked: z.boolean(),
-    })
+    .object({ type: z.literal("SET_ASSET_LOCKED"), assetId: reference, locked: z.boolean() })
     .strict(),
   z
     .object({
@@ -351,25 +377,21 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       opacityPercent: percentage,
     })
     .strict(),
+  z.object({ type: z.literal("SET_ASSET_POSITION"), assetId: reference, position }).strict(),
   z
-    .object({
-      type: z.literal("SET_ASSET_POSITION"),
-      assetId: reference,
-      position,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal("SET_ASSET_CROP"),
-      assetId: reference,
-      crop: crop.nullable(),
-    })
+    .object({ type: z.literal("SET_ASSET_CROP"), assetId: reference, crop: crop.nullable() })
     .strict(),
   z
     .object({
       type: z.literal("SET_ASSET_PLAYBACK_RATE"),
       assetId: reference,
       rate: z.number().finite().min(0.25).max(4),
+      ripple: z
+        .boolean()
+        .optional()
+        .describe(
+          "When true and speeding up shortens the clip, ripple-close the trailing empty gap on that layer so consecutive clips stay contiguous.",
+        ),
     })
     .strict(),
   z
@@ -388,18 +410,10 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z
-    .object({
-      type: z.literal("SET_ASSET_TTS_ENABLED"),
-      assetId: reference,
-      enabled: z.boolean(),
-    })
+    .object({ type: z.literal("SET_ASSET_TTS_ENABLED"), assetId: reference, enabled: z.boolean() })
     .strict(),
   z
-    .object({
-      type: z.literal("SET_TEXT"),
-      assetId: reference,
-      text: z.string().max(50_000),
-    })
+    .object({ type: z.literal("SET_TEXT"), assetId: reference, text: z.string().max(50_000) })
     .strict(),
   z
     .object({
@@ -409,12 +423,8 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z.object({ type: z.literal("DELETE_ASSET"), assetId: reference }).strict(),
-  z
-    .object({ type: z.literal("DELETE_SECTION"), sectionId: reference })
-    .strict(),
-  z
-    .object({ type: z.literal("DUPLICATE_SECTION"), sectionId: reference })
-    .strict(),
+  z.object({ type: z.literal("DELETE_SECTION"), sectionId: reference }).strict(),
+  z.object({ type: z.literal("DUPLICATE_SECTION"), sectionId: reference }).strict(),
   z
     .object({
       type: z.literal("SET_SECTION_NAME"),
@@ -433,7 +443,7 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("SET_SECTION_DURATION"),
       sectionId: reference,
-      durationSeconds: seconds.min(0.1),
+      durationSeconds: seconds.min(0.1).describe("Duration in seconds (>= 0.1)."),
       strategy: z.enum(["SCALE_ALL", "TRIM_END"]),
     })
     .strict(),
@@ -453,15 +463,9 @@ export const VideoEditCommandSchema = z.discriminatedUnion("type", [
       ),
     })
     .strict(),
-  z
-    .object({ type: z.literal("SEND_ASSET_TO_FRONT"), assetId: reference })
-    .strict(),
-  z
-    .object({ type: z.literal("SEND_ASSET_TO_BACK"), assetId: reference })
-    .strict(),
-  z
-    .object({ type: z.literal("SET_CAPTION_STYLE"), style: textAppearance })
-    .strict(),
+  z.object({ type: z.literal("SEND_ASSET_TO_FRONT"), assetId: reference }).strict(),
+  z.object({ type: z.literal("SEND_ASSET_TO_BACK"), assetId: reference }).strict(),
+  z.object({ type: z.literal("SET_CAPTION_STYLE"), style: textAppearance }).strict(),
 ]);
 
 export type VideoEditCommand = z.infer<typeof VideoEditCommandSchema>;
@@ -528,12 +532,12 @@ export const createVideoBackgroundEditCommandSchema = ({
           .nullable(),
       })
       .describe(
-        "Show an accessible image file as the video's logo. Null position or size keeps the current setting.",
+        "Show an accessible image file as the video's logo. Null position or size keeps the current setting. Background command: solo call only.",
       )
       .strict(),
     z
       .object({ type: z.literal("REMOVE_LOGO") })
-      .describe("Remove the video's logo.")
+      .describe("Remove the video's logo. Background command: solo call only.")
       .strict(),
     z
       .object({
@@ -542,12 +546,14 @@ export const createVideoBackgroundEditCommandSchema = ({
         baseLayerAssets: transitionSelection.nullable(),
       })
       .describe(
-        "Apply one transition choice to every section boundary and/or every base-layer asset. Null leaves that scope unchanged; set at least one.",
+        "Apply one transition choice to every section boundary and/or every base-layer asset. Null leaves that scope unchanged; set at least one. Background command: solo call only.",
       )
       .strict(),
     z
       .object({ type: z.literal("ADD_ZOOM") })
-      .describe("Add a slow zoom to every eligible still image.")
+      .describe(
+        "Add a slow zoom to every eligible still image. Background command: solo call only.",
+      )
       .strict(),
     z
       .object({
@@ -562,7 +568,7 @@ export const createVideoBackgroundEditCommandSchema = ({
         minPauseSeconds: z.number().finite().min(0).max(30),
       })
       .describe(
-        "Cut filler words and/or silent pauses from every transcript in the video.",
+        "Cut filler words and/or silent pauses from every transcript in the video. Background command: solo call only.",
       )
       .strict(),
     z
@@ -573,7 +579,7 @@ export const createVideoBackgroundEditCommandSchema = ({
         quality: generationQuality,
       })
       .describe(
-        "Animate every eligible still image into a generated video clip. Paid generation. Null motionPrompt chooses motion automatically.",
+        "Animate every eligible still image into a generated video clip. Paid generation. Null motionPrompt chooses motion automatically. Background command: solo call only.",
       )
       .strict(),
     z
@@ -583,7 +589,7 @@ export const createVideoBackgroundEditCommandSchema = ({
         quality: generationQuality,
       })
       .describe(
-        "Restyle every eligible still image to the style prompt. Paid generation.",
+        "Restyle every eligible still image to the style prompt. Paid generation. Background command: solo call only.",
       )
       .strict(),
     z
@@ -593,41 +599,31 @@ export const createVideoBackgroundEditCommandSchema = ({
         includeStockContent: z.boolean(),
       })
       .describe(
-        "Upscale every eligible image, optionally videos and stock media. Paid generation; videos are billed per second.",
+        "Upscale every eligible image, optionally videos and stock media. Paid generation; videos are billed per second. Background command: solo call only.",
       )
       .strict(),
     z
       .object({
         type: z.literal("CHANGE_NARRATOR"),
         voiceId: voiceReference,
-        voiceSpeed: z
-          .number()
-          .finite()
-          .min(MIN_VOICE_SPEED)
-          .max(MAX_VOICE_SPEED)
-          .nullable(),
+        voiceSpeed: z.number().finite().min(MIN_VOICE_SPEED).max(MAX_VOICE_SPEED).nullable(),
         actorEntityId: entityReference.nullable(),
-        avatarQuality: generationQuality
-          .nullable()
-          .describe("Only with actorEntityId."),
+        avatarQuality: generationQuality.nullable().describe("Only with actorEntityId."),
       })
       .describe(
-        "Re-narrate every AI voiceover with a new voice, optionally presented by an actor entity's avatar. Paid generation.",
+        "Re-narrate every AI voiceover with a new voice, optionally presented by an actor entity's avatar. Paid generation. Background command: solo call only.",
       )
       .strict(),
     z
       .object({ type: z.literal("SHUFFLE_STOCK_VISUALS") })
       .describe(
-        "Replace every stock visual with a fresh pick from the same search.",
+        "Replace every stock visual with a fresh pick from the same search. Background command: solo call only.",
       )
       .strict(),
     z
-      .object({
-        type: z.literal("GENERATE_MUSIC"),
-        prompt: z.string().trim().min(1).max(4_000),
-      })
+      .object({ type: z.literal("GENERATE_MUSIC"), prompt: z.string().trim().min(1).max(4_000) })
       .describe(
-        "Generate a background music track from the prompt and use it as the video's music, replacing existing background music. Paid generation.",
+        "Generate a background music track from the prompt and use it as the video's music, replacing existing background music. Paid generation. Background command: solo call only.",
       )
       .strict(),
     z
@@ -648,7 +644,7 @@ export const createVideoBackgroundEditCommandSchema = ({
           ),
       })
       .describe(
-        "Translate all of the video's text and narration into another language, then re-narrate. Paid generation.",
+        "Translate all of the video's text and narration into another language, then re-narrate. Paid generation. Background command: solo call only.",
       )
       .strict(),
     z
@@ -662,11 +658,11 @@ export const createVideoBackgroundEditCommandSchema = ({
           .min(0)
           .nullable()
           .describe(
-            "Seconds from the start of the section. Null places it at the start.",
+            "Seconds from the start of the section (must be >= 0 and less than the section duration). Null places it at the start.",
           ),
       })
       .describe(
-        "Add an accessible image, video or audio file to a section on the layer the editor would choose.",
+        "Add an accessible image, video or audio file to a section on the layer the editor would choose. Background command: solo call only.",
       )
       .strict(),
     z
@@ -680,24 +676,30 @@ export const createVideoBackgroundEditCommandSchema = ({
           "TEXT_TO_SPEECH",
         ]),
         prompt: z.string().trim().max(4_000).nullable(),
-        durationSeconds: z.number().finite().min(1).max(60).nullable(),
+        durationSeconds: z
+          .number()
+          .finite()
+          .min(1)
+          .max(60)
+          .nullable()
+          .describe("Duration in seconds (1-60), or null for default."),
         startSeconds: z
           .number()
           .finite()
           .min(0)
           .nullable()
           .describe(
-            "Seconds from the start of the section. Null places it at the start.",
+            "Seconds from the start of the section (must be >= 0 and less than the section duration). Null places it at the start.",
           ),
       })
       .describe(
-        "Place an ungenerated draft asset in a section. It produces no media until GENERATE_DRAFT_MEDIA runs.",
+        "Place an ungenerated draft asset in a section. It produces no media until GENERATE_DRAFT_MEDIA runs. Background command: solo call only.",
       )
       .strict(),
     z
       .object({ type: z.literal("GENERATE_DRAFT_MEDIA") })
       .describe(
-        "Generate media for every ungenerated draft asset in the video. Paid generation.",
+        "Generate media for every ungenerated draft asset in the video. Paid generation. Background command: solo call only.",
       )
       .strict(),
     z
@@ -719,31 +721,22 @@ export const createVideoBackgroundEditCommandSchema = ({
         prompt: z.string().trim().max(4_000).nullable(),
       })
       .describe(
-        "Run one media tool on an asset and replace its media in place, keeping its timing. Generation tools need a prompt; transform tools need existing media. Paid.",
+        "Run one media tool on an asset and replace its media in place, keeping its timing. Generation tools need a prompt; transform tools need existing media. Paid. Background command: solo call only.",
       )
       .strict(),
   ]);
 
-export const VideoBackgroundEditCommandSchema =
-  createVideoBackgroundEditCommandSchema({
-    sectionReference: reference.describe(
-      "A sectionId from this video's inspection.",
-    ),
-    assetReference: reference.describe(
-      "An assetId from this video's inspection.",
-    ),
-    fileReference: reference.describe("A file id your team can access."),
-    entityReference: reference.describe(
-      "An actor entity id your team can access.",
-    ),
-    voiceReference: reference.describe(
-      "A voiceId from GET /v1/resources/tts-voices, or a catalog voice display name.",
-    ),
-  });
+export const VideoBackgroundEditCommandSchema = createVideoBackgroundEditCommandSchema({
+  sectionReference: reference.describe("A sectionId from this video's inspection."),
+  assetReference: reference.describe("An assetId from this video's inspection."),
+  fileReference: reference.describe("A file id your team can access."),
+  entityReference: reference.describe("An actor entity id your team can access."),
+  voiceReference: reference.describe(
+    "A voiceId from GET /v1/resources/tts-voices, or a catalog voice display name.",
+  ),
+});
 
-export type VideoBackgroundEditCommand = z.infer<
-  typeof VideoBackgroundEditCommandSchema
->;
+export type VideoBackgroundEditCommand = z.infer<typeof VideoBackgroundEditCommandSchema>;
 
 export const EditVideoCommandSchema = z.discriminatedUnion("type", [
   ...VideoEditCommandSchema.options,
@@ -757,11 +750,7 @@ export const EditVideoCommandsRequestSchema = z
   .object({
     mode: z.literal("COMMANDS"),
     mutationId: z.string().uuid(),
-    expectedRevision: z
-      .number()
-      .int()
-      .nonnegative()
-      .max(Number.MAX_SAFE_INTEGER),
+    expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     commands: z
       .array(EditVideoCommandSchema)
       .min(1)
@@ -774,9 +763,7 @@ export const EditVideoCommandsRequestSchema = z
 
 const id = z.string();
 const revision = z.number().int().nonnegative();
-const timing = z
-  .object({ startSeconds: z.number(), endSeconds: z.number() })
-  .strict();
+const timing = z.object({ startSeconds: z.number(), endSeconds: z.number() }).strict();
 export const VideoTextAppearanceProjectionSchema = z
   .object({
     fontFamily: z.string(),
@@ -789,10 +776,7 @@ export const VideoTextAppearanceProjectionSchema = z
 export const VideoAssetAppearanceProjectionSchema = z
   .object({
     locked: z.boolean(),
-    border: z
-      .object({ width: z.number(), color: z.string() })
-      .strict()
-      .nullable(),
+    border: z.object({ width: z.number(), color: z.string() }).strict().nullable(),
     radii: z
       .object({
         topLeftPercent: z.number(),
@@ -802,15 +786,10 @@ export const VideoAssetAppearanceProjectionSchema = z
       })
       .strict()
       .nullable(),
-    filters: z.array(
-      z.object({ type: z.string(), amount: z.number() }).strict(),
-    ),
+    filters: z.array(z.object({ type: z.string(), amount: z.number() }).strict()),
     textStyle: VideoTextAppearanceProjectionSchema.nullable(),
     hasMixedTextStyles: z.boolean(),
-    shapeFill: z
-      .object({ color: z.string(), alpha: z.number() })
-      .strict()
-      .nullable(),
+    shapeFill: z.object({ color: z.string(), alpha: z.number() }).strict().nullable(),
     svgColors: z.record(z.string(), z.string()).nullable(),
     svgColorsTruncated: z.boolean(),
     filtersTruncated: z.boolean(),
@@ -853,9 +832,7 @@ export const ProjectEditReceiptSchema = z
       ),
   })
   .strict();
-export const UndoProjectEditRequestSchema = z
-  .object({ mutationId: z.string().uuid() })
-  .strict();
+export const UndoProjectEditRequestSchema = z.object({ mutationId: z.string().uuid() }).strict();
 export const ProjectEditingCapabilitiesSchema = z
   .object({
     projectId: id,
@@ -870,9 +847,7 @@ export const ProjectEditingCapabilitiesSchema = z
         })
         .strict(),
     ),
-    limits: z
-      .object({ maxCommands: z.number().int(), maxBodyBytes: z.number().int() })
-      .strict(),
+    limits: z.object({ maxCommands: z.number().int(), maxBodyBytes: z.number().int() }).strict(),
   })
   .strict();
 const asset = z
@@ -927,10 +902,7 @@ const asset = z
     ttsEnabled: z.boolean().optional(),
     fileId: id.nullable().optional(),
     playback: z
-      .object({
-        type: z.enum(["CONTROLLED", "STRETCH"]),
-        rate: z.number().nullable(),
-      })
+      .object({ type: z.enum(["CONTROLLED", "STRETCH"]), rate: z.number().nullable() })
       .strict()
       .optional(),
     trim: z
@@ -956,11 +928,7 @@ const asset = z
   })
   .strict();
 const inspectedLayer = z
-  .object({
-    layerId: id,
-    totalAssets: z.number().int(),
-    assets: z.array(asset),
-  })
+  .object({ layerId: id, totalAssets: z.number().int(), assets: z.array(asset) })
   .strict();
 export const EditableVideoInspectionSchema = z
   .object({
@@ -996,11 +964,7 @@ export const EditableVideoInspectionSchema = z
           description: z.string().nullable(),
           outline: z
             .object({
-              type: z.enum([
-                "TEXT_TO_SPEECH",
-                "SPEECH_TO_TEXT",
-                "NO_VOICEOVER",
-              ]),
+              type: z.enum(["TEXT_TO_SPEECH", "SPEECH_TO_TEXT", "NO_VOICEOVER"]),
               summary: z.string().nullable(),
               nextSummaryTextOffset: z.number().int().nullable(),
               voiceoverText: z.string().nullable(),
@@ -1011,10 +975,7 @@ export const EditableVideoInspectionSchema = z
               voiceSpeed: z.number().nullable(),
               sourceFileId: id.nullable(),
               sourceTrim: z
-                .object({
-                  startSeconds: z.number(),
-                  endSeconds: z.number().nullable(),
-                })
+                .object({ startSeconds: z.number(), endSeconds: z.number().nullable() })
                 .strict()
                 .nullable(),
               application: z
@@ -1079,9 +1040,7 @@ export const GetProjectArtifactResponseSchema = z
               totalItems: z.number().int(),
               nextItemOffset: z.number().int().nullable(),
               scenes: z.array(storyboardSceneProjection).nullable(),
-              slideListMode: z
-                .enum(["EXPLICIT", "SOURCE_PAGES", "EMPTY"])
-                .nullable(),
+              slideListMode: z.enum(["EXPLICIT", "SOURCE_PAGES", "EMPTY"]).nullable(),
               slideshowSourceFileId: id.nullable(),
               slideshowSourcePageCount: z.number().nullable(),
               slides: z
@@ -1104,41 +1063,23 @@ export const GetProjectArtifactResponseSchema = z
               captionsEnabled: z.boolean().nullable(),
               musicEnabled: z.boolean().nullable(),
               voiceSpeed: z.number().nullable(),
-              aspectRatio: z
-                .object({ width: z.number(), height: z.number() })
-                .nullable(),
+              aspectRatio: z.object({ width: z.number(), height: z.number() }).nullable(),
               imageQuality: z.string().nullable(),
               videoQuality: z.string().nullable(),
               slideScripts: z.array(z.string()).nullable(),
-              nextSlideScriptTextOffsets: z
-                .array(z.number().int().nullable())
-                .nullable(),
+              nextSlideScriptTextOffsets: z.array(z.number().int().nullable()).nullable(),
             })
             .strict(),
         })
         .strict(),
-      z
-        .object({
-          kind: z.literal("EDITABLE_VIDEO"),
-          editableVideoId: id,
-          revision,
-        })
-        .strict(),
+      z.object({ kind: z.literal("EDITABLE_VIDEO"), editableVideoId: id, revision }).strict(),
       z.object({ kind: z.literal("STORAGE_FILE"), fileId: id }).strict(),
       z.object({ kind: z.literal("ENTITY"), entityId: id }).strict(),
     ]),
   })
   .strict();
 
-export type GetProjectArtifactResponse = z.infer<
-  typeof GetProjectArtifactResponseSchema
->;
-export type EditableVideoInspection = z.infer<
-  typeof EditableVideoInspectionSchema
->;
-export type VideoAssetAppearanceProjection = z.infer<
-  typeof VideoAssetAppearanceProjectionSchema
->;
-export type VideoTextAppearanceProjection = z.infer<
-  typeof VideoTextAppearanceProjectionSchema
->;
+export type GetProjectArtifactResponse = z.infer<typeof GetProjectArtifactResponseSchema>;
+export type EditableVideoInspection = z.infer<typeof EditableVideoInspectionSchema>;
+export type VideoAssetAppearanceProjection = z.infer<typeof VideoAssetAppearanceProjectionSchema>;
+export type VideoTextAppearanceProjection = z.infer<typeof VideoTextAppearanceProjectionSchema>;

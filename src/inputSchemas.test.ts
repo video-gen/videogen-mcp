@@ -177,7 +177,7 @@ void describe("app deep-link action surfaces", () => {
         : "";
     assert.ok(description.length > 0);
     assert.equal(/BILLING_SETTINGS/i.test(description), false);
-    assert.match(description, /app\.videogen\.io/);
+    assert.match(description, /get_account_management_link/);
   });
 
   void it("keeps every commerce action available on the STANDARD surface", () => {

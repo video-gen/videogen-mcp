@@ -24,6 +24,10 @@ export function registerBillingTools(server: McpServer, getClient: GetVideoGenCl
     title: "Get billing account", description: "Read the selected team's usable credit balance and billing eligibility. API keys inherit their owner's team billing permissions. OAuth integrations require explicit billing consent; account linking alone does not grant it. This read never submits a payment.",
     inputSchema: {}, outputSchema: billingAccountOutputSchema, annotations: READ_ONLY_TOOL_ANNOTATIONS,
   }, async () => await respondSdk(() => getClient().billing.getBillingAccount()));
+  // Claude's directory policy excludes connectors that execute financial
+  // transactions; keep balance reads and direct browser upgrade/credit links
+  // while omitting payment-order write tools.
+  if (hostSurface === "CLAUDE_APP") return;
   server.registerTool("create_billing_order", {
     title: "Quote credit purchase", description: "Prepare a one-time credit quote for an eligible active USD subscriber, without paying or generating. Use a fresh UUID for a new quote and reuse it for quote retries. Show seller, beneficiary team, credits, total, currency, taxes, fees, expiry and refund terms before asking approval. API keys inherit their owner's team billing permissions; OAuth integrations require explicit billing consent in VideoGen.",
     inputSchema: { ...orderInput, credits: z.number().int().min(2_000).max(1_000_000).multipleOf(100) }, outputSchema: billingOrderOutputSchema, annotations: writeAnnotations,

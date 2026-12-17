@@ -29,7 +29,7 @@ const repeatableMutations = new Set([
 
 void test("initialize and tools/list expose complete, bounded metadata on every surface", async () => {
   const executionModes: McpExecutionMode[] = ["LOCAL", "HOSTED"];
-  const hostSurfaces: McpHostSurface[] = ["STANDARD", "CHATGPT_APP"];
+  const hostSurfaces: McpHostSurface[] = ["STANDARD", "CHATGPT_APP", "CLAUDE_APP"];
   for (const executionMode of executionModes) {
     for (const hostSurface of hostSurfaces) {
       const server = buildMcpServer(
@@ -78,12 +78,81 @@ void test("initialize and tools/list expose complete, bounded metadata on every 
           tools.some((tool) => tool.name === "edit_brief"),
           false,
         );
+        const hostedWidgetToolCount =
+          executionMode !== "HOSTED"
+            ? 0
+            : hostSurface === "CLAUDE_APP"
+              ? 1 // show_media_preview only
+              : 4; // show_media_preview + open_home + open_thread_home + open_uploader
+        const surfaceExtraToolCount =
+          hostSurface === "STANDARD"
+            ? 6 // all billing tools
+            : hostSurface === "CLAUDE_APP"
+              ? 1 // get_billing_account only
+              : 1; // get_account_management_link
         assert.equal(
           tools.length,
-          (executionMode === "HOSTED" ? 71 : 68) +
-            (hostSurface === "STANDARD" ? 6 : 0),
+          65 +
+            hostedWidgetToolCount +
+            surfaceExtraToolCount +
+            (executionMode === "HOSTED" && hostSurface === "CHATGPT_APP" ? 2 : 0),
         );
+        for (const name of ["import_file", "get_file_import"]) {
+          assert.equal(
+            tools.some((tool) => tool.name === name),
+            executionMode === "HOSTED" && hostSurface === "CHATGPT_APP",
+          );
+        }
+        if (hostSurface === "CLAUDE_APP") {
+          for (const omitted of [
+            "open_home",
+            "open_thread_home",
+            "open_uploader",
+            "get_account_management_link",
+            "create_billing_order",
+            "get_billing_order",
+            "complete_billing_order",
+            "cancel_billing_order",
+            "request_billing_refund",
+          ]) {
+            assert.equal(
+              tools.some((tool) => tool.name === omitted),
+              false,
+              `CLAUDE_APP must omit ${omitted}`,
+            );
+          }
+          assert.equal(
+            tools.some((tool) => tool.name === "get_billing_account"),
+            true,
+            "CLAUDE_APP must expose read-only get_billing_account",
+          );
+        }
         for (const tool of tools) {
+          assert.ok(
+            tool.name.length <= 64,
+            `${tool.name} exceeds 64-character Claude/MCP tool name limit`,
+          );
+          assert.ok(
+            typeof tool.title === "string" && tool.title.length > 0,
+            `${tool.name} must declare a non-empty title`,
+          );
+          assert.equal(
+            typeof tool.annotations?.readOnlyHint,
+            "boolean",
+            `${tool.name} must declare readOnlyHint`,
+          );
+          assert.equal(
+            typeof tool.annotations?.destructiveHint,
+            "boolean",
+            `${tool.name} must declare destructiveHint`,
+          );
+          if (hostSurface === "CLAUDE_APP") {
+            assert.equal(
+              /chatgpt/i.test(tool.description ?? ""),
+              false,
+              `CLAUDE_APP tool ${tool.name} must not mention ChatGPT`,
+            );
+          }
           assert.ok(
             Buffer.byteLength(tool.description ?? "", "utf8") <= 2048,
             tool.name,
@@ -106,7 +175,7 @@ void test("initialize and tools/list expose complete, bounded metadata on every 
             tool.name,
           );
         }
-        if (executionMode === "HOSTED") {
+        if (executionMode === "HOSTED" && hostSurface !== "CLAUDE_APP") {
           for (const name of ["upload_file", "open_uploader"]) {
             const tool = tools.find((candidate) => candidate.name === name);
             assert.ok(tool != null);

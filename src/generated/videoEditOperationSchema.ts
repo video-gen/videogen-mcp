@@ -33,6 +33,24 @@ export const videoEditOperationSchema=z.fromJSONSchema({
           "minimum": 0,
           "maximum": 1,
           "description": "Music volume from 0 (silent) to 1 (full). Omit or pass `null` to keep the current volume."
+        },
+        "fadeInSeconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 60,
+          "description": "Fade-in duration in seconds. Pass 0 to disable fade-in. Omit or pass `null` to keep the current setting when replacing or use the default (0 seconds) for a new track."
+        },
+        "fadeOutSeconds": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 60,
+          "description": "Fade-out duration in seconds. Pass 0 to disable fade-out. Omit or pass `null` to keep the current setting when replacing or use the default (2 seconds) for a new track."
         }
       }
     },
@@ -99,7 +117,7 @@ export const videoEditOperationSchema=z.fromJSONSchema({
           "anyOf": [
             {
               "type": "object",
-              "description": "Caption styling. Any omitted field falls back to the VideoGen default caption style. Provide an empty object (`{}`) to keep the default style but ensure captions are shown. Pass `null` for the whole `captionStyle` field to hide captions entirely.",
+              "description": "Caption style fields. The field that uses this object describes how omitted style fields and `null` are handled.",
               "properties": {
                 "fontName": {
                   "type": "string",

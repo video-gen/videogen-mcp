@@ -1,11 +1,17 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { VideoGenError } from "@videogen/sdk";
 import { z } from "zod";
 import { MEDIA_PREVIEW_WIDGET_URI } from "./appWidget";
 import { buildMediaPageUrlForApiFileId } from "./mediaPageUrl";
 
-const errorMessageSchema = z.object({ message: z.string() });
 const statusCodeSchema = z.object({ statusCode: z.number() });
 const sdkStatusSchema = z.object({ status: z.number() });
+
+const UNEXPECTED_MCP_ERROR_MESSAGE =
+  "The VideoGen MCP server encountered an unexpected error.";
+
+const UPSTREAM_SERVER_ERROR_MESSAGE =
+  "The VideoGen API encountered a temporary server error. Please try again.";
 
 const getIsPlainJsonObject = (value: unknown): value is Record<string, unknown> => {
   return value != null && typeof value === "object" && !Array.isArray(value);
@@ -151,7 +157,7 @@ export function jsonResult(
       ? enrichStructuredContentWithAppMediaUrls(data)
       : data;
 
-    // Only attach the ChatGPT output template when the caller opts in and the
+    // Only attach the inline preview widget when the caller opts in and the
     // payload already has media URLs. Descriptor-level templates spawn an empty
     // widget on every in-progress generate/poll call.
     if (options.attachMediaPreviewWidget === true && getHasInlineMediaUrls(data)) {
@@ -235,18 +241,19 @@ export function getErrorStatusCode(err: unknown): number | null {
 }
 
 export function getErrorMessage(err: unknown): string {
-  if (typeof err === "string" && err.length > 0) {
-    return err;
+  if (err instanceof VideoGenError) {
+    if (err.status >= 500) {
+      return UPSTREAM_SERVER_ERROR_MESSAGE;
+    }
+
+    if (err.message.length > 0) {
+      return err.message;
+    }
   }
 
-  if (err instanceof Error && err.message.length > 0) {
-    return err.message;
+  if (err instanceof Error && err.name === "AbortError") {
+    return "The request was cancelled.";
   }
 
-  const result = errorMessageSchema.safeParse(err);
-  if (result.success && result.data.message.length > 0) {
-    return result.data.message;
-  }
-
-  return "The VideoGen MCP server encountered an unexpected error.";
+  return UNEXPECTED_MCP_ERROR_MESSAGE;
 }

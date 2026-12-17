@@ -3502,7 +3502,7 @@
               {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 300
+                "maximum": 600
               },
               {
                 "type": "null"
@@ -3528,6 +3528,16 @@
               "height"
             ],
             "description": "Output aspect ratio as width:height units (not pixels). Example: { width: 16, height: 9 }."
+          },
+          "quality": {
+            "type": "string",
+            "enum": [
+              "LOW",
+              "STANDARD",
+              "HIGH",
+              "MAX"
+            ],
+            "description": "Motion graphic quality. Higher tiers plan and write the animation for longer and cost more credits. Omit to use STANDARD."
           },
           "transparentBackground": {
             "default": true,

@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   MCP_CHATGPT_PATH,
+  MCP_CLAUDE_PATH,
+  MCP_AI_VIDEO_GENERATOR_PATH,
   MCP_PATH,
   OAUTH_PROTECTED_RESOURCE_CHATGPT_PATH,
+  OAUTH_PROTECTED_RESOURCE_CLAUDE_PATH,
   OAUTH_PROTECTED_RESOURCE_MCP_PATH,
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
@@ -31,7 +34,9 @@ void test("buildProtectedResourceMetadata for /mcp advertises the pathless MCP o
   assert.equal(metadata.resource, `https://dev.mcp.videogen.io${MCP_PATH}`);
   // Pathless origin — Cursor strips `/auth/v1` from Supabase issuers and then
   // cannot rediscover AS metadata on the bare project host.
-  assert.deepEqual(metadata.authorization_servers, ["https://dev.mcp.videogen.io"]);
+  assert.deepEqual(metadata.authorization_servers, [
+    "https://dev.mcp.videogen.io",
+  ]);
   assert.deepEqual(metadata.scopes_supported, ["email", "profile"]);
   assert.deepEqual(metadata.bearer_methods_supported, ["header"]);
   assert.equal(typeof metadata.resource_documentation, "string");
@@ -45,8 +50,13 @@ void test("buildProtectedResourceMetadata for /mcp/chatgpt keeps the Supabase pa
   });
 
   assert.ok(metadata != null);
-  assert.equal(metadata.resource, `https://dev.mcp.videogen.io${MCP_CHATGPT_PATH}`);
-  assert.deepEqual(metadata.authorization_servers, ["https://example.supabase.co/auth/v1"]);
+  assert.equal(
+    metadata.resource,
+    `https://dev.mcp.videogen.io${MCP_CHATGPT_PATH}`,
+  );
+  assert.deepEqual(metadata.authorization_servers, [
+    "https://example.supabase.co/auth/v1",
+  ]);
 });
 
 void test("buildAuthorizationServerMetadata points authorize/token/register at Supabase", () => {
@@ -60,7 +70,10 @@ void test("buildAuthorizationServerMetadata points authorize/token/register at S
     metadata.authorization_endpoint,
     "https://example.supabase.co/auth/v1/oauth/authorize",
   );
-  assert.equal(metadata.token_endpoint, "https://example.supabase.co/auth/v1/oauth/token");
+  assert.equal(
+    metadata.token_endpoint,
+    "https://example.supabase.co/auth/v1/oauth/token",
+  );
   assert.equal(
     metadata.registration_endpoint,
     "https://example.supabase.co/auth/v1/oauth/clients/register",
@@ -68,6 +81,27 @@ void test("buildAuthorizationServerMetadata points authorize/token/register at S
   assert.equal(
     metadata.jwks_uri,
     "https://example.supabase.co/auth/v1/.well-known/jwks.json",
+  );
+});
+
+void test("AI Video Generator keeps the existing issuer with its own resource and challenge", () => {
+  const origin = "https://mcp.videogen.io";
+  const metadata = buildProtectedResourceMetadata({
+    origin,
+    oauthIssuer: "https://example.supabase.co/auth/v1",
+    resourcePath: MCP_AI_VIDEO_GENERATOR_PATH,
+  });
+  assert.equal(metadata?.resource, `${origin}/mcp/chatgpt/ai-video-generator`);
+  assert.deepEqual(metadata?.authorization_servers, [
+    "https://example.supabase.co/auth/v1",
+  ]);
+  assert.equal(
+    buildWwwAuthenticateChallenge({
+      origin,
+      oauthIssuer: "https://example.supabase.co/auth/v1",
+      resourcePath: MCP_AI_VIDEO_GENERATOR_PATH,
+    }),
+    'Bearer realm="VideoGen MCP", resource_metadata="https://mcp.videogen.io/.well-known/oauth-protected-resource/mcp/chatgpt/ai-video-generator"',
   );
 });
 
@@ -85,6 +119,34 @@ void test("buildResourceMetadataUrl uses RFC 9728 path-aware discovery", () => {
       resourcePath: MCP_CHATGPT_PATH,
     }),
     `https://dev.mcp.videogen.io${OAUTH_PROTECTED_RESOURCE_CHATGPT_PATH}`,
+  );
+  assert.equal(
+    buildResourceMetadataUrl({
+      origin: "https://dev.mcp.videogen.io",
+      resourcePath: MCP_CLAUDE_PATH,
+    }),
+    `https://dev.mcp.videogen.io${OAUTH_PROTECTED_RESOURCE_CLAUDE_PATH}`,
+  );
+});
+
+void test("buildProtectedResourceMetadata for /mcp/claude uses pathless MCP origin and exact /mcp/claude resource", () => {
+  const origin = "https://mcp.videogen.io";
+  const metadata = buildProtectedResourceMetadata({
+    origin,
+    oauthIssuer: "https://example.supabase.co/auth/v1",
+    resourcePath: MCP_CLAUDE_PATH,
+  });
+
+  assert.ok(metadata != null);
+  assert.equal(metadata.resource, `${origin}${MCP_CLAUDE_PATH}`);
+  assert.deepEqual(metadata.authorization_servers, [origin]);
+  assert.equal(
+    buildWwwAuthenticateChallenge({
+      origin,
+      oauthIssuer: "https://example.supabase.co/auth/v1",
+      resourcePath: MCP_CLAUDE_PATH,
+    }),
+    'Bearer realm="VideoGen MCP", resource_metadata="https://mcp.videogen.io/.well-known/oauth-protected-resource/mcp/claude"',
   );
 });
 
@@ -111,4 +173,3 @@ void test("buildWwwAuthenticateChallenge includes path-aware resource_metadata w
     ),
   );
 });
-

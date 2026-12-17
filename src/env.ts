@@ -91,6 +91,14 @@ export type HttpServerConfig = {
    * request `Host` is this deployment's public hostname (`publicOrigin`).
    */
   trustCloudflareEdgeHop: boolean;
+  /**
+   * Client IPs exempt from the pentest defense. Read from
+   * `VIDEOGEN_MCP_NON_PROD_PENTEST_ALLOWLISTED_IPS` on hosted DEV / PRERELEASE
+   * only and empty everywhere else, so PROD and self-hosted runs stay fully
+   * protected. Supplied at deploy time because this package is published;
+   * never hardcode addresses here.
+   */
+  nonProdPentestAllowlistedClientIps: ReadonlySet<string>;
 };
 
 /**
@@ -111,7 +119,27 @@ export function readHttpServerConfig(): HttpServerConfig {
     publicOrigin: readPublicOrigin(),
     openaiAppsChallengeToken: readOpenaiAppsChallengeToken(),
     ...readForwardedForTrust(),
+    nonProdPentestAllowlistedClientIps: readNonProdPentestAllowlistedClientIps(),
   };
+}
+
+function readNonProdPentestAllowlistedClientIps(): ReadonlySet<string> {
+  switch (getVideogenEnvironment()) {
+    case "PROD":
+    case "LOCAL":
+      return new Set();
+    case "PRERELEASE":
+    case "DEV": {
+      const rawValue = process.env.VIDEOGEN_MCP_NON_PROD_PENTEST_ALLOWLISTED_IPS ?? "";
+
+      return new Set(
+        rawValue
+          .split(",")
+          .map((ipAddress) => ipAddress.trim().toLowerCase())
+          .filter((ipAddress) => ipAddress.length > 0),
+      );
+    }
+  }
 }
 
 /**

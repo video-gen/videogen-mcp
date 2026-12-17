@@ -1,14 +1,20 @@
-import { getIsCloudflareIp } from "./cloudflareIp";
+import { getIsCloudflareIp, getIsTrustedVideoGenLoadBalancerIp } from "./cloudflareIp";
 
 const WINDOW_MS = 60_000;
 
 const MAX_TRACKED_BUCKETS = 50_000;
 
-export const MCP_ANONYMOUS_DISCOVERY_LIMIT_PER_MINUTE = 60;
+export const MCP_ANONYMOUS_AUTH_CHALLENGE_LIMIT_PER_MINUTE = 300;
+
+export const MCP_ANONYMOUS_DISCOVERY_LIMIT_PER_MINUTE = 300;
 
 export const MCP_ANONYMOUS_NOAUTH_TOOL_LIMIT_PER_MINUTE = 30;
 
-export const MCP_METADATA_LIMIT_PER_MINUTE = 120;
+export const MCP_METADATA_LIMIT_PER_MINUTE = 300;
+
+export type RateLimitResult =
+  | { allowed: true }
+  | { allowed: false; retryAfterSeconds: number };
 
 // Map iteration order is insertion order and every consume re-inserts its key,
 // so the first key is always the least recently used bucket.
@@ -44,7 +50,7 @@ export const consumeRateLimit = ({
   key: string;
   limit: number;
   nowMs: number;
-}): boolean => {
+}): RateLimitResult => {
   const windowStart = nowMs - WINDOW_MS;
 
   if (nowMs - lastSweepAtMs >= WINDOW_MS) {
@@ -58,13 +64,28 @@ export const consumeRateLimit = ({
 
   if (allowed) {
     recent.push(nowMs);
+    buckets.delete(key);
+    buckets.set(key, recent);
+    evictLeastRecentlyUsedBuckets();
+
+    return { allowed: true };
   }
+
+  const oldestTimestampMs =
+    recent.length > 0
+      ? recent.reduce((min, timestampMs) => Math.min(min, timestampMs))
+      : null;
+  const retryAfterMs =
+    oldestTimestampMs != null
+      ? oldestTimestampMs + WINDOW_MS - nowMs
+      : WINDOW_MS;
+  const retryAfterSeconds = Math.max(1, Math.ceil(retryAfterMs / 1_000));
 
   buckets.delete(key);
   buckets.set(key, recent);
   evictLeastRecentlyUsedBuckets();
 
-  return allowed;
+  return { allowed: false, retryAfterSeconds };
 };
 
 /**
@@ -119,10 +140,17 @@ export const getClientIp = ({
       .map((hop) => hop.trim())
       .filter((hop) => hop !== "");
 
-    const trustedHopIndex = hops.length - trustedProxyHopCount;
-    const trustedHop = hops[trustedHopIndex];
+    const rawTrustedHopIndex = hops.length - trustedProxyHopCount;
+    const rawTrustedHop = hops[rawTrustedHopIndex];
 
-    if (trustedHop != null) {
+    if (rawTrustedHop != null) {
+      const trustedHopIndex =
+        trustCloudflareEdgeHop &&
+        rawTrustedHopIndex > 0 &&
+        getIsTrustedVideoGenLoadBalancerIp(rawTrustedHop)
+          ? rawTrustedHopIndex - 1
+          : rawTrustedHopIndex;
+      const trustedHop = hops[trustedHopIndex] ?? rawTrustedHop;
       const requestHostname = getRequestHostname(host);
       const edgeHostname = cloudflareEdgeHost?.trim().toLowerCase() ?? "";
 

@@ -21,7 +21,7 @@ const STANDARD_DEEP_LINK_DESCRIPTION =
   "Build a VideoGen app URL that opens a modal or navigates after the user signs in (upgrade, buy credits, enable top-ups, invite teammates, submit feedback, integrations, account settings, or a NAVIGATE destination). Prefer this when the user needs to complete something in the VideoGen UI that MCP tools cannot do inline — especially credits or plan gates. Return the url to the user so they can open it.";
 
 const CHATGPT_APP_DEEP_LINK_DESCRIPTION =
-  "Build a VideoGen app URL that opens a non-billing modal or navigates after the user signs in (invite teammates, submit feedback, integrations, account settings, or a NAVIGATE destination). Prefer this when the user needs to complete something in the VideoGen UI that MCP tools cannot do inline. For credits or plan access issues, do not use this tool: tell the user to open https://app.videogen.io and manage their VideoGen account. Return the url to the user so they can open it.";
+  "Build a VideoGen app URL for navigation, teammate invites, feedback, or integrations. For account help use get_account_management_link. For a blocked action use the primary link returned with the error.";
 
 /**
  * Registers `get_app_deep_link`: returns an absolute VideoGen app (or public

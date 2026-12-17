@@ -101,7 +101,7 @@ export function registerMediaToolTools(
     {
       title: "Generate video clip",
       description:
-        "Use for standalone text to video or image to video: animate a product photo, generate a product-in-use shot, or create a clip from reference footage. Accepts a text prompt, source images, source videos, spokenDialogue, or reference audio. Image and video references can be combined at every quality. References guide generation without guaranteeing exact reproduction. Creates a media file using team credits; use storyboard_to_video for an editable multi-scene ad. Typically takes 1–3 minutes (HIGH/MAX can take longer). Explain that wait and poll get_tool_execution for the output file and downloadUrl.",
+        "Use for standalone text to video or image to video: animate a product photo, generate a product-in-use shot, create a single-take talking clip, or create a clip from reference footage. Accepts a text prompt, entityIds (built-in or custom actors, products, visual styles), source images, source videos, spokenDialogue, natural-language voiceDescription, or reference audio. Image and video references can be combined at every quality. References guide generation without guaranteeing exact reproduction. Creates a media file using team credits; use prompt_to_video_clip to create an editable project from a prompt (up to 120 seconds). Typically takes 1–3 minutes (HIGH/MAX can take longer). Explain that wait and poll get_tool_execution for the output file and downloadUrl.",
       inputSchema: generateVideoClipInputSchema,
       outputSchema: toolExecutionOutputSchema,
       annotations: WRITE_PRIVATE_TOOL_ANNOTATIONS,

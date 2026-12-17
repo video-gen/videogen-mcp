@@ -41,7 +41,7 @@ export function registerEntityTools(
     {
       title: "List entities",
       description:
-        "List built-in actors, products, visual styles, and slideshow themes plus team entities (including brands, locations, and props). Built-in rows have isBuiltIn true and cannot be updated or archived. Filter with entityType when you only need one kind.",
+        "List built-in actors, products, visual styles, and slideshow themes plus team entities (including brands, locations, and props). Built-in rows have isBuiltIn true, carry VideoGen's built-in visuals internally, and are ready to pass directly as entity ids even when references is empty (they cannot be updated or archived). Filter with entityType when you only need one kind.",
       inputSchema: listEntitiesInputSchema,
       outputSchema: listEntitiesOutputSchema,
       annotations: READ_ONLY_TOOL_ANNOTATIONS,
@@ -54,7 +54,7 @@ export function registerEntityTools(
     {
       title: "Create entity",
       description:
-        "Create an ACTOR (character), PRODUCT (something the user sells or promotes), VISUAL_STYLE, SLIDESHOW_THEME, BRAND, LOCATION (place or set), or PROP (background object that is not for sale) entity. Anything the user sells is a PRODUCT, never a PROP. A BRAND accepts brandConfig with fonts, colors, and writingStyle. Returns the new entity record with entityId and references. After create, attach references with add_entity_reference (upload the file first). Slideshow themes may attach an image or a PDF / PowerPoint. Use the returned entityId as actorEntityId on generate_avatar / script_to_video / slideshow_to_video, as productEntityIds or actorEntityIds on storyboard_to_video (request and each scene that should show it), as visualStyleEntityId on each storyboard scene, or as slideshowThemeEntityId on slideshow_to_video.",
+        "Create an ACTOR (character), PRODUCT (something the user sells or promotes), VISUAL_STYLE, SLIDESHOW_THEME, BRAND, LOCATION (place or set), or PROP (background object that is not for sale) entity. Anything the user sells is a PRODUCT, never a PROP. A BRAND accepts brandConfig with fonts, colors, and writingStyle. Returns the new entity record with entityId and references. After create, attach references with add_entity_reference (upload the file first). Slideshow themes may attach an image or a PDF / PowerPoint. Use the returned entityId in entityIds on prompt_to_video_clip / generate_video_clip / generate_image / generate_motion_graphic, as actorEntityId on generate_avatar / script_to_video / slideshow_to_video, as productEntityIds or actorEntityIds on storyboard_to_video (request and each scene that should show it), as visualStyleEntityId on each storyboard scene, or as slideshowThemeEntityId on slideshow_to_video.",
       inputSchema: createEntityInputSchema,
       outputSchema: entityOutputSchema,
       annotations: WRITE_PRIVATE_TOOL_ANNOTATIONS,

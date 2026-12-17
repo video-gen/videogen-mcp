@@ -118,6 +118,11 @@ const getAppBaseUrl = (environment: VideogenEnvironment): string => {
   }
 };
 
+export function buildAccountManagementUrl(): string {
+  const environment = getVideogenEnvironmentForBaseUrl({ baseUrl: readBaseUrl() });
+  return `${getAppBaseUrl(environment)}/`;
+}
+
 const joinAppUrl = ({ baseUrl, path }: { baseUrl: string; path: string }): string => {
   const normalizedBase = baseUrl.replace(/\/+$/, "");
   if (path === "/" || path === "") {

@@ -12,10 +12,13 @@ let savedBaseUrl: string | undefined;
 let savedVideogenEnv: string | undefined;
 let savedOpenaiAppsChallengeToken: string | undefined;
 let savedTrustedProxyHops: string | undefined;
+let savedPentestAllowlistedIps: string | undefined;
 
 beforeEach(() => {
   savedTrustedProxyHops = process.env.VIDEOGEN_MCP_TRUSTED_PROXY_HOPS;
   delete process.env.VIDEOGEN_MCP_TRUSTED_PROXY_HOPS;
+  savedPentestAllowlistedIps = process.env.VIDEOGEN_MCP_NON_PROD_PENTEST_ALLOWLISTED_IPS;
+  delete process.env.VIDEOGEN_MCP_NON_PROD_PENTEST_ALLOWLISTED_IPS;
   savedIssuer = process.env.VIDEOGEN_OAUTH_ISSUER;
   savedSupabaseProjectUrl = process.env.VIDEOGEN_OAUTH_SUPABASE_PROJECT_URL;
   savedBaseUrl = process.env.VIDEOGEN_BASE_URL;
@@ -35,6 +38,7 @@ afterEach(() => {
   restoreEnv("VIDEOGEN_ENV", savedVideogenEnv);
   restoreEnv("VIDEOGEN_OPENAI_APPS_CHALLENGE_TOKEN", savedOpenaiAppsChallengeToken);
   restoreEnv("VIDEOGEN_MCP_TRUSTED_PROXY_HOPS", savedTrustedProxyHops);
+  restoreEnv("VIDEOGEN_MCP_NON_PROD_PENTEST_ALLOWLISTED_IPS", savedPentestAllowlistedIps);
 });
 
 function restoreEnv(key: string, value: string | undefined): void {
@@ -85,6 +89,25 @@ void test("baseUrl resolves per environment so each MCP reaches its own API stac
 
   process.env.VIDEOGEN_ENV = "PROD";
   assert.equal(readHttpServerConfig().baseUrl, "https://api.videogen.io");
+});
+
+void test("pentest allowlisted IPs are honored on hosted DEV / PRERELEASE only", () => {
+  process.env.VIDEOGEN_MCP_NON_PROD_PENTEST_ALLOWLISTED_IPS = " 198.51.100.50, ,198.51.100.51 ";
+
+  process.env.VIDEOGEN_ENV = "PRERELEASE";
+  assert.deepEqual(
+    [...readHttpServerConfig().nonProdPentestAllowlistedClientIps],
+    ["198.51.100.50", "198.51.100.51"],
+  );
+
+  process.env.VIDEOGEN_ENV = "DEV";
+  assert.equal(readHttpServerConfig().nonProdPentestAllowlistedClientIps.size, 2);
+
+  process.env.VIDEOGEN_ENV = "PROD";
+  assert.equal(readHttpServerConfig().nonProdPentestAllowlistedClientIps.size, 0);
+
+  delete process.env.VIDEOGEN_ENV;
+  assert.equal(readHttpServerConfig().nonProdPentestAllowlistedClientIps.size, 0);
 });
 
 void test("baseUrl falls back to the public prod API when VIDEOGEN_ENV is unset (LOCAL)", () => {

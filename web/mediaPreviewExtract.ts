@@ -315,6 +315,20 @@ export function buildPersistedMediaWidgetState(items: MediaItem[]): MediaPreview
   return { v: WIDGET_STATE_VERSION, items };
 }
 
+/** Avoid writing unchanged state back to a host that notifies us on each write. */
+export function mediaItemsEqual(left: MediaItem[], right: MediaItem[]): boolean {
+  return left.length === right.length && left.every((item, index) => {
+    const other = right[index];
+
+    return other != null &&
+      item.kind === other.kind &&
+      item.previewUrl === other.previewUrl &&
+      item.appMediaUrl === other.appMediaUrl &&
+      item.fileId === other.fileId &&
+      item.label === other.label;
+  });
+}
+
 /**
  * Prefer tool-output rows; fill missing preview URLs from persisted state by
  * fileId. If tool output has nothing, fall back to persisted items entirely

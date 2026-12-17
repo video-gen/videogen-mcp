@@ -87,11 +87,13 @@ void describe("media MCP adapters", () => {
       toGenerateVideoClipRequest({
         spokenDialogue: "Meet your new everyday lip tint.",
         voiceDescription: "A warm, confident young woman's voice",
+        entityIds: ["vg_enti_actor"],
         audioFileIds: ["vg_file_audio"],
       }),
       {
         spokenDialogue: "Meet your new everyday lip tint.",
         voiceDescription: "A warm, confident young woman's voice",
+        entityIds: ["vg_enti_actor"],
         audioFileIds: ["vg_file_audio"],
         generateAudio: false,
         ...persistentSingleResultWithAutoWatermark,
@@ -167,9 +169,11 @@ void describe("media MCP adapters", () => {
         transparentBackground: false,
         subToolModes: { generateImages: "DISABLED" },
         entityIds: ["vg_enti_actor"],
+        quality: "MAX",
       }),
       {
         prompt: "Animate a full-frame title card.",
+        quality: "MAX",
         transparentBackground: false,
         subToolModes: { generateImages: "DISABLED" },
         entityIds: ["vg_enti_actor"],

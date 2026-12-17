@@ -1,9 +1,18 @@
-import { StrictMode, useEffect, useRef, useState, type ReactElement } from "react";
+import {
+  StrictMode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { createRoot } from "react-dom/client";
-import { initializeWidgetBridge } from "./initializeWidgetBridge";
+import { getAppAccountCta } from "../src/appAccountCta";
+import { initializeWidgetBridge, openWidgetExternalUrl } from "./initializeWidgetBridge";
 import {
   buildPersistedMediaWidgetState,
   extractMediaItems,
+  mediaItemsEqual,
   mergeMediaItemsWithPersistedState,
   readPersistedMediaItems,
   readStructuredContent,
@@ -29,13 +38,36 @@ import {
 const ACCENT = "#2563eb";
 const SET_GLOBALS_EVENT_TYPE = "openai:set_globals";
 
+function readCtaField(payload: unknown, field: "primaryCta" | "secondaryCta") {
+  const appOrigin = document.getElementById("videogen-media-preview-root")?.dataset.appUrl;
+  if (appOrigin == null || typeof payload !== "object" || payload == null || !(field in payload)) {
+    return null;
+  }
+  const value: unknown = Reflect.get(payload, field);
+  return getAppAccountCta(value, appOrigin, { allowDirectActions: true });
+}
+
+function readCtaPair(payload: unknown) {
+  const primaryCta = readCtaField(payload, "primaryCta");
+  if (primaryCta == null) {
+    return null;
+  }
+  const secondaryCta = readCtaField(payload, "secondaryCta");
+  return { primaryCta, secondaryCta };
+}
+
 function mediaItemReactKey(item: MediaItem, index: number): string {
   return item.fileId ?? item.previewUrl ?? item.appMediaUrl ?? `media-${index}`;
 }
 
 function MediaPreviewWidget(): ReactElement {
+  const [ctaPair, setCtaPair] = useState(() =>
+    readCtaPair(resolveToolOutputPayload(window.openai?.toolOutput)),
+  );
   const [items, setItems] = useState<MediaItem[]>(() => {
-    const fromTool = extractMediaItems(resolveToolOutputPayload(window.openai?.toolOutput));
+    const fromTool = extractMediaItems(
+      resolveToolOutputPayload(window.openai?.toolOutput),
+    );
     const fromState = readPersistedMediaItems(window.openai?.widgetState);
 
     return mergeMediaItemsWithPersistedState({
@@ -45,29 +77,49 @@ function MediaPreviewWidget(): ReactElement {
   });
   const [isRehydrating, setIsRehydrating] = useState(false);
   const rehydrateInFlightRef = useRef(false);
+  const lastPersistedItemsRef = useRef(
+    readPersistedMediaItems(window.openai?.widgetState),
+  );
+
+  const persistItems = useCallback((nextItems: MediaItem[]): void => {
+    if (
+      nextItems.length === 0 ||
+      window.openai?.setWidgetState == null ||
+      mediaItemsEqual(nextItems, lastPersistedItemsRef.current)
+    ) {
+      return;
+    }
+
+    // Record the write before invoking the host: setWidgetState can dispatch
+    // openai:set_globals synchronously with the same payload.
+    lastPersistedItemsRef.current = nextItems;
+    try {
+      void Promise.resolve(
+        window.openai?.setWidgetState?.(
+          buildPersistedMediaWidgetState(nextItems),
+        ),
+      ).catch(() => {
+        // Persistence is best-effort, including asynchronous host failures.
+      });
+    } catch {
+      // Persistence is best-effort.
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
 
-    const persistItems = (nextItems: MediaItem[]): void => {
-      if (nextItems.length === 0) {
+    const applyPayload = (payload: unknown): void => {
+      const nextCtaPair = readCtaPair(payload);
+      if (nextCtaPair != null) {
+        setCtaPair(nextCtaPair);
         return;
       }
 
-      try {
-        void Promise.resolve(
-          window.openai?.setWidgetState?.(buildPersistedMediaWidgetState(nextItems)),
-        ).catch(() => {
-          // Persistence is best-effort, including asynchronous host failures.
-        });
-      } catch {
-        // Persistence is best-effort.
-      }
-    };
-
-    const applyPayload = (payload: unknown): void => {
       const fromToolOutput = extractMediaItems(payload);
-      const fromWidgetState = readPersistedMediaItems(window.openai?.widgetState);
+      const fromWidgetState = readPersistedMediaItems(
+        window.openai?.widgetState,
+      );
       const merged = mergeMediaItemsWithPersistedState({
         fromToolOutput,
         fromWidgetState,
@@ -77,7 +129,9 @@ function MediaPreviewWidget(): ReactElement {
         return;
       }
 
-      setItems(merged);
+      setItems((current) =>
+        mediaItemsEqual(current, merged) ? current : merged,
+      );
       persistItems(merged);
 
       const needsRehydrate = merged.some(
@@ -97,12 +151,17 @@ function MediaPreviewWidget(): ReactElement {
 
       void (async () => {
         try {
-          const hydrated = await rehydrateMediaItems({ items: merged, callTool });
+          const hydrated = await rehydrateMediaItems({
+            items: merged,
+            callTool,
+          });
           if (cancelled) {
             return;
           }
 
-          setItems(hydrated);
+          setItems((current) =>
+            mediaItemsEqual(current, hydrated) ? current : hydrated,
+          );
           persistItems(hydrated);
         } finally {
           rehydrateInFlightRef.current = false;
@@ -128,13 +187,16 @@ function MediaPreviewWidget(): ReactElement {
         return;
       }
 
-      if (!("method" in message) || message.method !== "ui/notifications/tool-result") {
+      if (
+        !("method" in message) ||
+        message.method !== "ui/notifications/tool-result"
+      ) {
         return;
       }
 
-      const payload = readStructuredContent(message) ?? readStructuredContent(
-        "params" in message ? message.params : undefined,
-      );
+      const payload =
+        readStructuredContent(message) ??
+        readStructuredContent("params" in message ? message.params : undefined);
       applyPayload(payload);
     };
 
@@ -142,13 +204,18 @@ function MediaPreviewWidget(): ReactElement {
     // (see Apps SDK `useOpenAiGlobal` / dice example). Without it, the widget
     // stays on the empty placeholder even after generation succeeds.
     const onSetGlobals = (event: Event): void => {
-      const detail = (event as CustomEvent<{ globals?: { toolOutput?: unknown } }>).detail;
-      const toolOutput = detail?.globals?.toolOutput ?? window.openai?.toolOutput;
+      const detail = (
+        event as CustomEvent<{ globals?: { toolOutput?: unknown } }>
+      ).detail;
+      const toolOutput =
+        detail?.globals?.toolOutput ?? window.openai?.toolOutput;
       applyPayload(resolveToolOutputPayload(toolOutput));
     };
 
     window.addEventListener("message", onMessage);
-    window.addEventListener(SET_GLOBALS_EVENT_TYPE, onSetGlobals, { passive: true });
+    window.addEventListener(SET_GLOBALS_EVENT_TYPE, onSetGlobals, {
+      passive: true,
+    });
 
     applyPayload(resolveToolOutputPayload(window.openai?.toolOutput));
 
@@ -157,21 +224,18 @@ function MediaPreviewWidget(): ReactElement {
       window.removeEventListener("message", onMessage);
       window.removeEventListener(SET_GLOBALS_EVENT_TYPE, onSetGlobals);
     };
-  }, []);
+  }, [persistItems]);
 
   const openUrl = (url: string): void => {
-    if (window.openai?.openExternal != null) {
-      // ChatGPT appends `?redirectUrl=...` unless we disable it, which can
-      // replace our `/media?storageFileId=` query.
-      window.openai.openExternal({ href: url, redirectUrl: false });
-      return;
-    }
-
-    window.open(url, "_blank", "noopener,noreferrer");
+    openWidgetExternalUrl(url);
   };
 
   const onPreviewLoadError = (fileId: string | null): void => {
-    if (fileId == null || window.openai?.callTool == null || rehydrateInFlightRef.current) {
+    if (
+      fileId == null ||
+      window.openai?.callTool == null ||
+      rehydrateInFlightRef.current
+    ) {
       return;
     }
 
@@ -186,22 +250,70 @@ function MediaPreviewWidget(): ReactElement {
           fileId,
           callTool,
         });
-        setItems(hydrated);
-        try {
-          void Promise.resolve(
-            window.openai?.setWidgetState?.(buildPersistedMediaWidgetState(hydrated)),
-          ).catch(() => {
-            // Persistence is best-effort, including asynchronous host failures.
-          });
-        } catch {
-          // best-effort
-        }
+        setItems((current) =>
+          mediaItemsEqual(current, hydrated) ? current : hydrated,
+        );
+        persistItems(hydrated);
       } finally {
         rehydrateInFlightRef.current = false;
         setIsRehydrating(false);
       }
     })();
   };
+
+  if (ctaPair != null) {
+    const { primaryCta, secondaryCta } = ctaPair;
+    return (
+      <div style={{ fontFamily: "system-ui, sans-serif", padding: 12, fontSize: 14 }}>
+        {primaryCta.message == null ? null : <p style={{ margin: "0 0 10px" }}>{primaryCta.message}</p>}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <a
+            href={primaryCta.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(event) => {
+              event.preventDefault();
+              openUrl(primaryCta.url);
+            }}
+            style={{
+              display: "inline-block",
+              background: ACCENT,
+              color: "#fff",
+              padding: "10px 14px",
+              borderRadius: 8,
+              fontWeight: 600,
+              textDecoration: "none",
+            }}
+          >
+            {primaryCta.label}
+          </a>
+          {secondaryCta == null ? null : (
+            <a
+              href={secondaryCta.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(event) => {
+                event.preventDefault();
+                openUrl(secondaryCta.url);
+              }}
+              style={{
+                display: "inline-block",
+                background: "transparent",
+                color: ACCENT,
+                border: `1px solid ${ACCENT}`,
+                padding: "9px 14px",
+                borderRadius: 8,
+                fontWeight: 600,
+                textDecoration: "none",
+              }}
+            >
+              {secondaryCta.label}
+            </a>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   if (items.length === 0) {
     return (
@@ -239,6 +351,9 @@ function MediaPreviewWidget(): ReactElement {
         <div
           key={mediaItemReactKey(item, index)}
           style={{
+            width: "100%",
+            maxWidth: 640,
+            alignSelf: "flex-start",
             borderRadius: 12,
             overflow: "hidden",
             background: "#0b0f19",
@@ -252,7 +367,13 @@ function MediaPreviewWidget(): ReactElement {
               onError={() => {
                 onPreviewLoadError(item.fileId);
               }}
-              style={{ display: "block", width: "100%", height: "auto" }}
+              style={{
+                display: "block",
+                width: "100%",
+                height: "auto",
+                maxHeight: 360,
+                objectFit: "contain",
+              }}
             />
           ) : null}
           {item.previewUrl != null && item.kind === "video" ? (
@@ -263,7 +384,13 @@ function MediaPreviewWidget(): ReactElement {
               onError={() => {
                 onPreviewLoadError(item.fileId);
               }}
-              style={{ display: "block", width: "100%", height: "auto" }}
+              style={{
+                display: "block",
+                width: "100%",
+                height: "auto",
+                maxHeight: 360,
+                objectFit: "contain",
+              }}
             />
           ) : null}
           {item.previewUrl != null && item.kind === "audio" ? (
@@ -299,7 +426,13 @@ function MediaPreviewWidget(): ReactElement {
               fontSize: 12,
             }}
           >
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            <span
+              style={{
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+            >
               {item.label ?? item.fileId ?? item.kind}
             </span>
             {item.appMediaUrl != null ? (
@@ -318,7 +451,10 @@ function MediaPreviewWidget(): ReactElement {
                   // `storageFileId` query. Disable that rewrite.
                   if (window.openai?.openExternal != null) {
                     event.preventDefault();
-                    window.openai.openExternal({ href: appMediaUrl, redirectUrl: false });
+                    window.openai.openExternal({
+                      href: appMediaUrl,
+                      redirectUrl: false,
+                    });
                     return;
                   }
 

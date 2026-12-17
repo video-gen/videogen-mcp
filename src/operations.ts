@@ -1,9 +1,8 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import {
-  type McpHostSurface,
-  rewriteMcpErrorMessageForHostSurface,
-} from "./hostSurface";
+import { chatGptAccountCtaResult, getChatGptBillingCta } from "./chatgptAccountCta";
+import { claudeBillingCtaResult, getClaudeBillingCta } from "./claudeBillingCta";
+import type { McpHostSurface } from "./hostSurface";
 import {
   authErrorResult,
   errorResult,
@@ -14,6 +13,7 @@ import {
 
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled", "canceled"]);
 const DEFAULT_POLL_INTERVAL_MS = 3000;
+export const MIN_POLL_INTERVAL_MS = 1000;
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
@@ -23,6 +23,12 @@ const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
  * letting the proxy cut the connection mid-wait.
  */
 export const HOSTED_PROXY_SAFE_MAX_WAIT_MS = 90 * 1000;
+
+/**
+ * Caps upstream poll iterations for a single hosted wait request so a caller
+ * cannot turn one MCP call into a tight upstream request flood.
+ */
+export const HOSTED_MAX_POLL_ATTEMPTS = 60;
 
 const startedResponseSchema = z.object({
   workflowRunId: z.string().optional(),
@@ -34,6 +40,13 @@ const statusResponseSchema = z.object({
   status: z.string().optional(),
   downloadUrl: z.string().nullish(),
 });
+
+const failedResponseSchema = z.looseObject({
+  status: z.literal("failed"),
+  error: z.unknown(),
+});
+
+const sdkErrorBodySchema = z.object({ body: z.unknown() });
 
 export type PollControls = {
   wait?: boolean;
@@ -207,11 +220,34 @@ export function createMcpOperations(
    */
   maxWaitMs?: number | null,
   /**
-   * ChatGPT Apps rewrite billing-gate errors to account-management copy and never
-   * echo purchase / upgrade / top-ups language. STANDARD leaves API messages as-is.
+   * ChatGPT Apps attach account-management CTAs to structured billing gates.
    */
   hostSurface: McpHostSurface = "STANDARD",
+  options?: {
+    minPollIntervalMs?: number;
+    maxPollAttempts?: number | null;
+  },
 ): McpOperations {
+  const effectiveMinPollIntervalMs = Math.max(
+    1,
+    options?.minPollIntervalMs ?? MIN_POLL_INTERVAL_MS,
+  );
+  const effectiveMaxPollAttempts =
+    options?.maxPollAttempts !== undefined
+      ? options.maxPollAttempts
+      : maxWaitMs != null
+        ? HOSTED_MAX_POLL_ATTEMPTS
+        : null;
+
+  const resolvePollIntervalMs = (requestedIntervalMs: number | undefined): number => {
+    const requestedOrDefault =
+      requestedIntervalMs != null && Number.isFinite(requestedIntervalMs)
+        ? requestedIntervalMs
+        : DEFAULT_POLL_INTERVAL_MS;
+
+    return Math.max(effectiveMinPollIntervalMs, requestedOrDefault);
+  };
+
   const resolveWaitTimeoutMs = (requestedTimeoutMs: number | undefined): number => {
     const requestedOrDefault = requestedTimeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -222,10 +258,7 @@ export function createMcpOperations(
     return Math.min(requestedOrDefault, maxWaitMs);
   };
   const toErrorResult = (err: unknown): CallToolResult => {
-    const message = rewriteMcpErrorMessageForHostSurface({
-      message: getErrorMessage(err),
-      hostSurface,
-    });
+    const message = getErrorMessage(err);
 
     // A `401` here means a token reached upstream and was rejected as missing,
     // expired, or revoked. Returning the RFC 9728 challenge is what prompts an
@@ -244,7 +277,59 @@ export function createMcpOperations(
       });
     }
 
+    if (hostSurface === "CHATGPT_APP") {
+      const sdkError = sdkErrorBodySchema.safeParse(err);
+      const primaryCta = getChatGptBillingCta(sdkError.success ? sdkError.data.body : err);
+      if (primaryCta != null) {
+        return { ...chatGptAccountCtaResult(primaryCta), isError: true };
+      }
+    }
+
+    if (hostSurface === "CLAUDE_APP") {
+      const sdkError = sdkErrorBodySchema.safeParse(err);
+      const billingCta = getClaudeBillingCta(sdkError.success ? sdkError.data.body : err);
+      if (billingCta != null) {
+        return { ...claudeBillingCtaResult(billingCta), isError: true };
+      }
+    }
+
     return errorResult(message);
+  };
+
+  const toSdkResult = (
+    result: unknown,
+    options?: { attachMediaPreviewWidget?: boolean },
+  ): CallToolResult => {
+    if (hostSurface === "CHATGPT_APP") {
+      const failed = failedResponseSchema.safeParse(result);
+      if (failed.success) {
+        const primaryCta = getChatGptBillingCta(failed.data.error);
+        if (primaryCta != null) {
+          return chatGptAccountCtaResult(primaryCta, {
+            ...failed.data,
+            error: { message: primaryCta.message ?? primaryCta.label },
+          });
+        }
+      }
+    }
+
+    if (hostSurface === "CLAUDE_APP") {
+      const failed = failedResponseSchema.safeParse(result);
+      if (failed.success) {
+        const billingCta = getClaudeBillingCta(failed.data.error);
+        if (billingCta != null) {
+          return claudeBillingCtaResult(billingCta, {
+            ...failed.data,
+            error: {
+              message:
+                billingCta.primaryCta.message ?? billingCta.primaryCta.label,
+            },
+          });
+        }
+      }
+    }
+
+    return jsonResult(result, options);
   };
 
   // When the caller presented no credentials on an OAuth-enabled server, return
@@ -284,7 +369,7 @@ export function createMcpOperations(
     try {
       const result = await call();
 
-      return jsonResult(result, {
+      return toSdkResult(result, {
         attachMediaPreviewWidget: options?.attachMediaPreviewWidget === true,
       });
     } catch (err: unknown) {
@@ -314,24 +399,31 @@ export function createMcpOperations(
       const shouldWait = args.controls.wait ?? maxWaitMs == null;
 
       if (!shouldWait || id == null) {
-        return jsonResult(started, jsonOptions);
+        return toSdkResult(started, jsonOptions);
       }
 
-      const intervalMs = args.controls.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+      const intervalMs = resolvePollIntervalMs(args.controls.pollIntervalMs);
       const deadline = Date.now() + resolveWaitTimeoutMs(args.controls.timeoutMs);
 
+      let attempts = 1;
       let snapshot = await args.poll(id);
-      while (!getIsTerminal(snapshot) && Date.now() < deadline && !isAborted(abortSignal)) {
+      while (
+        !getIsTerminal(snapshot) &&
+        Date.now() < deadline &&
+        !isAborted(abortSignal) &&
+        (effectiveMaxPollAttempts == null || attempts < effectiveMaxPollAttempts)
+      ) {
         await delay(intervalMs, abortSignal ?? null);
 
         if (isAborted(abortSignal)) {
           break;
         }
 
+        attempts += 1;
         snapshot = await args.poll(id);
       }
 
-      return jsonResult(snapshot, jsonOptions);
+      return toSdkResult(snapshot, jsonOptions);
     } catch (err: unknown) {
       return toErrorResult(err);
     }
@@ -353,17 +445,24 @@ export function createMcpOperations(
     }
 
     try {
-      const intervalMs = args.controls.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+      const intervalMs = resolvePollIntervalMs(args.controls.pollIntervalMs);
       const deadline = Date.now() + resolveWaitTimeoutMs(args.controls.timeoutMs);
 
+      let attempts = 1;
       let snapshot = await args.poll();
-      while (!args.isReady(snapshot) && Date.now() < deadline && !isAborted(abortSignal)) {
+      while (
+        !args.isReady(snapshot) &&
+        Date.now() < deadline &&
+        !isAborted(abortSignal) &&
+        (effectiveMaxPollAttempts == null || attempts < effectiveMaxPollAttempts)
+      ) {
         await delay(intervalMs, abortSignal ?? null);
 
         if (isAborted(abortSignal)) {
           break;
         }
 
+        attempts += 1;
         snapshot = await args.poll();
       }
 
@@ -380,7 +479,7 @@ export function createMcpOperations(
         );
       }
 
-      return jsonResult(snapshot);
+      return toSdkResult(snapshot);
     } catch (err: unknown) {
       return toErrorResult(err);
     }

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type McpOAuthContext, createMcpOperations } from "./operations";
+import { z } from "zod";
+import { getFileInputSchema } from "./inputSchemas";
+import {
+  MIN_POLL_INTERVAL_MS,
+  type McpOAuthContext,
+  createMcpOperations,
+} from "./operations";
 import { getErrorStatusCode } from "./result";
 
 const OAUTH_CONTEXT: McpOAuthContext = {
@@ -173,7 +179,9 @@ void test("hosted composite operations return start ids without polling by defau
 });
 
 void test("awaitReady polls until the resource is ready, then returns the snapshot", async () => {
-  const { awaitReady } = createMcpOperations(null);
+  const { awaitReady } = createMcpOperations(null, null, true, null, "STANDARD", {
+    minPollIntervalMs: 1,
+  });
 
   let calls = 0;
   const result = await awaitReady({
@@ -192,7 +200,9 @@ void test("awaitReady polls until the resource is ready, then returns the snapsh
 });
 
 void test("awaitReady returns an error result when the resource never becomes ready before the timeout", async () => {
-  const { awaitReady } = createMcpOperations(null);
+  const { awaitReady } = createMcpOperations(null, null, true, null, "STANDARD", {
+    minPollIntervalMs: 1,
+  });
 
   let calls = 0;
   const result = await awaitReady({
@@ -209,6 +219,101 @@ void test("awaitReady returns an error result when the resource never becomes re
 
   assert.equal(result.isError, true, "a still-processing file must not be reported as ready");
   assert.ok(calls >= 1, "must poll at least once");
+});
+
+void test("getFileInputSchema rejects sub-second pollIntervalMs values", () => {
+  const schema = z.object(getFileInputSchema);
+
+  assert.equal(
+    schema.safeParse({ fileId: "vg_file_123", wait: true, pollIntervalMs: 1 }).success,
+    false,
+  );
+  assert.equal(
+    schema.safeParse({
+      fileId: "vg_file_123",
+      wait: true,
+      pollIntervalMs: MIN_POLL_INTERVAL_MS - 1,
+    }).success,
+    false,
+  );
+  assert.equal(
+    schema.safeParse({
+      fileId: "vg_file_123",
+      wait: true,
+      pollIntervalMs: MIN_POLL_INTERVAL_MS,
+    }).success,
+    true,
+  );
+});
+
+void test("awaitReady clamps pollIntervalMs to the minimum floor instead of spinning every 1ms", async () => {
+  const abortController = new AbortController();
+  const { awaitReady } = createMcpOperations(null, abortController.signal, true, 90_000, "STANDARD", {
+    minPollIntervalMs: 80,
+  });
+
+  let calls = 0;
+  const startedAtMs = Date.now();
+  const result = await awaitReady({
+    poll: () => {
+      calls += 1;
+      if (calls >= 2) {
+        abortController.abort();
+      }
+
+      return Promise.resolve({ ready: calls >= 2 });
+    },
+    isReady: () => calls >= 2,
+    controls: { pollIntervalMs: 1, timeoutMs: 5_000 },
+  });
+
+  assert.equal(calls, 2);
+  assert.notEqual(result.isError, true);
+  assert.ok(
+    Date.now() - startedAtMs >= 60,
+    "pollIntervalMs=1 must be clamped to the configured minimum floor",
+  );
+});
+
+void test("awaitReady stops polling once maxPollAttempts is reached", async () => {
+  const { awaitReady } = createMcpOperations(null, null, true, 90_000, "STANDARD", {
+    minPollIntervalMs: 1,
+    maxPollAttempts: 3,
+  });
+
+  let calls = 0;
+  const result = await awaitReady({
+    poll: () => {
+      calls += 1;
+      return Promise.resolve({ status: "processing" });
+    },
+    isReady: () => false,
+    controls: { pollIntervalMs: 1, timeoutMs: 5_000 },
+  });
+
+  assert.equal(calls, 3);
+  assert.equal(result.isError, true);
+});
+
+void test("runComposite clamps pollIntervalMs and stops at maxPollAttempts", async () => {
+  const { runComposite } = createMcpOperations(null, null, true, 90_000, "STANDARD", {
+    minPollIntervalMs: 1,
+    maxPollAttempts: 3,
+  });
+
+  let calls = 0;
+  const result = await runComposite({
+    start: () => Promise.resolve({ workflowRunId: "wf_123" }),
+    poll: () => {
+      calls += 1;
+      return Promise.resolve({ status: "processing" });
+    },
+    idKey: "workflowRunId",
+    controls: { wait: true, pollIntervalMs: 1, timeoutMs: 5_000 },
+  });
+
+  assert.equal(calls, 3);
+  assert.notEqual(result.isError, true);
 });
 
 void test("awaitReady short-circuits to a sign-in challenge without polling when no credentials", async () => {

@@ -18,9 +18,7 @@ export const ProjectEditCommandSchema = z.discriminatedUnion("type", [
       durationSeconds: z.number().finite().min(0.1).max(600).nullable(),
     })
     .strict(),
-  z
-    .object({ type: z.literal("DUPLICATE_STORYBOARD_SCENE"), ...sceneTarget })
-    .strict(),
+  z.object({ type: z.literal("DUPLICATE_STORYBOARD_SCENE"), ...sceneTarget }).strict(),
   z
     .object({
       type: z.literal("INSERT_GENERATIVE_SLIDESHOW_SLIDE"),
@@ -29,16 +27,10 @@ export const ProjectEditCommandSchema = z.discriminatedUnion("type", [
       narration: text,
       imagePrompt: text,
     })
-    .describe(
-      "Insert a draft slide. This does not start image or video generation.",
-    )
+    .describe("Insert a draft slide. This does not start image or video generation.")
     .strict(),
-  z
-    .object({ type: z.literal("DUPLICATE_SLIDESHOW_SLIDE"), ...slideTarget })
-    .strict(),
-  z
-    .object({ type: z.literal("DELETE_SLIDESHOW_SLIDE"), ...slideTarget })
-    .strict(),
+  z.object({ type: z.literal("DUPLICATE_SLIDESHOW_SLIDE"), ...slideTarget }).strict(),
+  z.object({ type: z.literal("DELETE_SLIDESHOW_SLIDE"), ...slideTarget }).strict(),
   z
     .object({
       type: z.literal("MOVE_SLIDESHOW_SLIDE"),
@@ -71,11 +63,7 @@ export const ProjectEditCommandSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z
-    .object({
-      type: z.literal("SET_STORYBOARD_SCENE_PROMPT"),
-      ...sceneTarget,
-      prompt: text,
-    })
+    .object({ type: z.literal("SET_STORYBOARD_SCENE_PROMPT"), ...sceneTarget, prompt: text })
     .strict(),
   z
     .object({
@@ -98,9 +86,7 @@ export const ProjectEditCommandSchema = z.discriminatedUnion("type", [
       style: z.string().max(1000).nullable(),
     })
     .strict(),
-  z
-    .object({ type: z.literal("DELETE_STORYBOARD_SCENE"), ...sceneTarget })
-    .strict(),
+  z.object({ type: z.literal("DELETE_STORYBOARD_SCENE"), ...sceneTarget }).strict(),
   z
     .object({
       type: z.literal("MOVE_STORYBOARD_SCENE"),
@@ -108,33 +94,13 @@ export const ProjectEditCommandSchema = z.discriminatedUnion("type", [
       toIndex: z.number().int().min(0).max(1000),
     })
     .strict(),
+  z.object({ type: z.literal("SET_PROJECT_TITLE"), title: z.string().max(1000) }).strict(),
+  z.object({ type: z.literal("SET_PROJECT_DESCRIPTION"), description: text.nullable() }).strict(),
   z
-    .object({
-      type: z.literal("SET_PROJECT_TITLE"),
-      title: z.string().max(1000),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal("SET_PROJECT_DESCRIPTION"),
-      description: text.nullable(),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal("RENAME_ARTIFACT"),
-      artifactId: id,
-      name: z.string().max(1000),
-    })
+    .object({ type: z.literal("RENAME_ARTIFACT"), artifactId: id, name: z.string().max(1000) })
     .strict(),
 
-  z
-    .object({
-      type: z.literal("SET_WORKFLOW_SCRIPT"),
-      workflowId: id,
-      script: text,
-    })
-    .strict(),
+  z.object({ type: z.literal("SET_WORKFLOW_SCRIPT"), workflowId: id, script: text }).strict(),
   z
     .object({
       type: z.literal("EDIT_WORKFLOW_SCRIPT_PASSAGE"),
@@ -146,11 +112,7 @@ export const ProjectEditCommandSchema = z.discriminatedUnion("type", [
     })
     .strict(),
   z
-    .object({
-      type: z.literal("SET_WORKFLOW_CAPTIONS"),
-      workflowId: id,
-      enabled: z.boolean(),
-    })
+    .object({ type: z.literal("SET_WORKFLOW_CAPTIONS"), workflowId: id, enabled: z.boolean() })
     .strict(),
   z
     .object({
@@ -193,12 +155,7 @@ export const ProjectEditCommandSchema = z.discriminatedUnion("type", [
 
 export type ProjectEditCommand = z.infer<typeof ProjectEditCommandSchema>;
 export const ProjectEditExpectedDocumentSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("PROJECT"),
-      revision: z.number().int().nonnegative(),
-    })
-    .strict(),
+  z.object({ kind: z.literal("PROJECT"), revision: z.number().int().nonnegative() }).strict(),
   z
     .object({
       kind: z.literal("ARTIFACT"),
@@ -218,13 +175,7 @@ export const ProjectEditExpectedDocumentSchema = z.discriminatedUnion("kind", [
 export const ApplyProjectEditsRequestSchema = z
   .object({
     mutationId: z.string().uuid(),
-    commands: z
-      .array(ProjectEditCommandSchema)
-      .min(1)
-      .max(VIDEO_EDIT_MAX_COMMANDS),
-    expectedDocuments: z
-      .array(ProjectEditExpectedDocumentSchema)
-      .min(1)
-      .max(63),
+    commands: z.array(ProjectEditCommandSchema).min(1).max(VIDEO_EDIT_MAX_COMMANDS),
+    expectedDocuments: z.array(ProjectEditExpectedDocumentSchema).min(1).max(63),
   })
   .strict();

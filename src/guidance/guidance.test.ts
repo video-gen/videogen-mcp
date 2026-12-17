@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
+import { buildAppDeepLinkUrl } from "../appDeepLink";
 import { UPLOAD_WIDGET_URI } from "../appWidget";
 import { type McpExecutionMode, buildMcpServer } from "../buildServer";
 import { createVideoGenClientFromToken } from "../client";
@@ -90,7 +91,6 @@ void test("resources/read returns the same markdown as the mirror guidance tools
       assert.ok("text" in resourceContent && typeof resourceContent.text === "string");
       assert.equal(resourceContent.mimeType, GUIDANCE_MIME_TYPE);
       assert.equal(resourceContent.text, doc.markdown);
-      assert.ok(resourceContent.text.includes("Fast Path"));
 
       const toolResult = await client.callTool({ name: doc.toolName, arguments: {} });
       assert.notEqual(toolResult.isError, true);
@@ -114,104 +114,53 @@ void test("HOSTED still lists widget resources alongside guidance", async () => 
   }
 });
 
-void test("async-tasks guidance and server instructions set honest generation waits", () => {
-  const [asyncTasks] = getGuidanceDocuments({ hostSurface: "STANDARD" }).filter(
-    (doc) => doc.id === "async-tasks",
-  );
-  assert.ok(asyncTasks != null);
-  assert.match(asyncTasks.markdown, /honest time expectation/i);
-  assert.match(asyncTasks.markdown, /2–5 minutes/);
-  assert.match(asyncTasks.markdown, /Every workflow start call\s+creates a new project/);
-  assert.match(asyncTasks.markdown, /Share only the `projectUrl` paired with the run/);
-
-  const instructions = getServerInstructionsForHostSurface({ hostSurface: "CHATGPT_APP" });
-  assert.match(instructions, /2–5 minutes/);
-  assert.match(instructions, /Set honest expectations/);
-  assert.match(instructions, /Keep workflowRunId, projectId, and projectUrl together/);
-  assert.match(instructions, /after a retry use only the new run's ids and URL/);
-  assert.match(instructions, /account-default branding/);
-  assert.equal(/VideoGen Pro|OPEN_UPGRADE/i.test(instructions), false);
-
-  const standardInstructions = getServerInstructionsForHostSurface({ hostSurface: "STANDARD" });
-  assert.match(standardInstructions, /VideoGen Pro/);
-  assert.match(standardInstructions, /OPEN_UPGRADE/);
-  assert.match(standardInstructions, /AUTO account-default branding/);
+void test("guidance resolves every host-specific template block", () => {
+  for (const hostSurface of ["STANDARD", "CHATGPT_APP", "CLAUDE_APP"] as const) {
+    for (const doc of getGuidanceDocuments({ hostSurface })) {
+      assert.equal(doc.markdown.includes("<!-- mcp-"), false, `${hostSurface} ${doc.id}`);
+    }
+  }
 });
 
-void test("capability answers lead with workflow example prompts, not motion graphics", () => {
-  const instructions = getServerInstructionsForHostSurface({ hostSurface: "CHATGPT_APP" });
-  assert.match(instructions, /Before setup or capability answers, call get_getting_started_guidance/);
-  assert.match(instructions, /Use full style prompts from get_workflows_guidance/);
-
-  const [workflows] = getGuidanceDocuments({ hostSurface: "CHATGPT_APP" }).filter(
-    (doc) => doc.id === "workflows",
-  );
-  assert.ok(workflows != null);
-  assert.match(workflows.markdown, /\| Claymation \|/);
-  assert.match(workflows.markdown, /\| Watercolor \|/);
-  assert.match(workflows.markdown, /\| Realistic \| Photorealistic photograph, natural lighting \|/);
-  assert.match(workflows.markdown, /occupying only the middle half of the image/);
-  assert.match(workflows.markdown, /\| Name \| Prompt \|/);
-  assert.equal(workflows.markdown.includes("<!-- mcp-ai-style-examples -->"), false);
-
-  const [gettingStarted] = getGuidanceDocuments({ hostSurface: "CHATGPT_APP" }).filter(
+void test("Claude guidance omits ChatGPT tools and wallet billing while keeping direct upgrade links", async () => {
+  const [claude] = getGuidanceDocuments({ hostSurface: "CLAUDE_APP" }).filter(
     (doc) => doc.id === "getting-started",
   );
-  assert.ok(gettingStarted != null);
-  assert.match(gettingStarted.markdown, /compound interest works/);
-  assert.match(gettingStarted.markdown, /3-scene vertical UGC ad for my new water bottle/);
-  assert.match(gettingStarted.markdown, /Do not open with a motion graphic, countdown/);
-  assert.match(gettingStarted.description, /what VideoGen can do/);
+  assert.ok(claude != null);
+  assert.equal(/chatgpt|open_uploader|complete_billing_order/i.test(claude.markdown), false);
+  assert.match(claude.markdown, /OPEN_UPGRADE/);
+  assert.match(claude.markdown, /OPEN_PURCHASE_CREDITS/);
+  assert.match(claude.markdown, /OPEN_ENABLE_TOP_UPS/);
 
-  const [toolsVsWorkflows] = getGuidanceDocuments({ hostSurface: "CHATGPT_APP" }).filter(
-    (doc) => doc.id === "tools-vs-workflows",
-  );
-  assert.ok(toolsVsWorkflows != null);
-  assert.match(toolsVsWorkflows.markdown, /Do not open with `generate_motion_graphic`/);
+  const client = await connectClient("HOSTED", "CLAUDE_APP");
+  try {
+    const deepLink = await client.callTool({
+      name: "get_app_deep_link",
+      arguments: { action: "OPEN_UPGRADE" },
+    });
+    assert.notEqual(deepLink.isError, true);
+    const expectedUpgradeUrl = buildAppDeepLinkUrl({ type: "OPEN_UPGRADE" });
+    assert.match(expectedUpgradeUrl, /\?vg_action=OPEN_UPGRADE$/);
+    assert.deepEqual(deepLink.structuredContent, {
+      action: "OPEN_UPGRADE",
+      url: expectedUpgradeUrl,
+    });
+  } finally {
+    await client.close();
+  }
 });
 
-void test("assistant guidance delegates through existing chats while preserving approvals and API limits", () => {
-  for (const hostSurface of ["STANDARD", "CHATGPT_APP"] as const) {
-    const instructions = getServerInstructionsForHostSurface({ hostSurface });
-    assert.match(instructions, /send_assistant_message/);
-    const docs = getGuidanceDocuments({ hostSurface });
-    const gettingStarted = docs.find((doc) => doc.id === "getting-started");
-    const asyncTasks = docs.find((doc) => doc.id === "async-tasks");
-    assert.ok(gettingStarted != null && asyncTasks != null);
-    assert.match(gettingStarted.markdown, /rejects dashboard-created projects/);
-    assert.match(gettingStarted.markdown, /suggestion alone is not user approval/);
-    assert.match(gettingStarted.markdown, /uncertain write/);
-    assert.match(gettingStarted.markdown, /requiresApp: true/);
-    assert.match(asyncTasks.markdown, /assistant writes always return immediately/i);
-    assert.match(asyncTasks.markdown, /do not claim an in-flight assistant turn was cancelled/);
-  }
+void test("ChatGPT server instructions omit commerce deep links", () => {
+  const instructions = getServerInstructionsForHostSurface({ hostSurface: "CHATGPT_APP" });
+  assert.equal(/VideoGen Pro|OPEN_UPGRADE|OPEN_PURCHASE_CREDITS|OPEN_ENABLE_TOP_UPS/i.test(instructions), false);
 });
 
 void test("ChatGPT upload guidance does not offer tools that cannot see attachments", () => {
   const [chatgpt] = getGuidanceDocuments({ hostSurface: "CHATGPT_APP" }).filter(
     (doc) => doc.id === "getting-started",
   );
-  const [standard] = getGuidanceDocuments({ hostSurface: "STANDARD" }).filter(
-    (doc) => doc.id === "getting-started",
-  );
   assert.ok(chatgpt != null);
-  assert.ok(standard != null);
-  assert.match(chatgpt.markdown, /pass each attachment in `files`/);
   assert.equal(chatgpt.markdown.includes("create_file_upload"), false);
-  assert.match(standard.markdown, /create_file_upload/);
-});
-
-void test("STANDARD getting-started credits guidance walks into upgrade deep links", () => {
-  const [gettingStarted] = getGuidanceDocuments({ hostSurface: "STANDARD" }).filter(
-    (doc) => doc.id === "getting-started",
-  );
-  assert.ok(gettingStarted != null);
-  assert.match(gettingStarted.markdown, /OPEN_UPGRADE/);
-  assert.match(gettingStarted.markdown, /OPEN_PURCHASE_CREDITS/);
-  assert.match(gettingStarted.markdown, /OPEN_ENABLE_TOP_UPS/);
-  assert.match(gettingStarted.markdown, /watermarkMode/);
-  assert.match(gettingStarted.markdown, /VideoGen Pro/);
-  assert.match(gettingStarted.markdown, /AUTO/);
 });
 
 void test("ChatGPT getting-started credits guidance never mentions purchase verbs", async () => {
@@ -219,7 +168,7 @@ void test("ChatGPT getting-started credits guidance never mentions purchase verb
     (doc) => doc.id === "getting-started",
   );
   assert.ok(gettingStarted != null);
-  assert.match(gettingStarted.markdown, /manage their VideoGen account/);
+  assert.match(gettingStarted.markdown, /get_account_management_link/);
   assert.match(gettingStarted.markdown, /branding/);
   assert.equal(/buy|purchase|upgrade|top-?ups?/i.test(gettingStarted.markdown), false);
 
@@ -232,7 +181,7 @@ void test("ChatGPT getting-started credits guidance never mentions purchase verb
     assert.notEqual(toolResult.isError, true);
     const text = getTextContent(toolResult.content);
     assert.equal(/buy|purchase|upgrade|top-?ups?/i.test(text), false);
-    assert.match(text, /manage their VideoGen account/);
+    assert.match(text, /get_account_management_link/);
   } finally {
     await client.close();
   }

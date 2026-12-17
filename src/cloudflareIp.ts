@@ -57,3 +57,25 @@ export const getIsCloudflareIp = (ip: string): boolean => {
       return false;
   }
 };
+
+/**
+ * Static global forwarding-rule IPs of VideoGen's GCP Global External
+ * Application Load Balancers (`EXTERNAL_MANAGED`). Keep in sync with
+ * `base/src/logic/http/trustedGcpLoadBalancerIps.ts`.
+ */
+const VIDEOGEN_TRUSTED_GCP_LOAD_BALANCER_IPS: ReadonlySet<string> = new Set([
+  // videogen-nonprod-alb-ip (DEV + PRERELEASE Global External ALB)
+  "34.54.115.118",
+  // videogen-prod-alb-ip (PROD Global External ALB)
+  "136.81.16.196",
+]);
+
+export const getIsTrustedVideoGenLoadBalancerIp = (ip: string): boolean => {
+  const lowered = ip.trim().toLowerCase();
+  const normalized =
+    lowered.startsWith("::ffff:") && lowered.includes(".")
+      ? lowered.slice("::ffff:".length)
+      : lowered;
+
+  return VIDEOGEN_TRUSTED_GCP_LOAD_BALANCER_IPS.has(normalized);
+};

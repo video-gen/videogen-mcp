@@ -23,7 +23,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /**
  * ChatGPT serves attachment bytes from its own CDN. The widget may fetch those
  * URLs in the browser. The MCP server must not: the URL is caller-supplied.
- * Keep this host check aligned with `getUploadWidgetCsp().connectDomains`.
+ * Keep this host check aligned with `getUploadWidgetCsp().connectDomains` and
+ * base `getIsChatgptAttachmentDownloadUrl` (isolated worker imports).
  */
 export function isAllowedChatgptAttachmentDownloadUrl(url: string): boolean {
   let parsed: URL;
@@ -34,16 +35,27 @@ export function isAllowedChatgptAttachmentDownloadUrl(url: string): boolean {
     return false;
   }
 
-  if (parsed.protocol !== "https:") {
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.port !== ""
+  ) {
     return false;
   }
 
   const hostname = parsed.hostname;
 
-  return hostname === "oaiusercontent.com" || hostname.endsWith(".oaiusercontent.com");
+  return (
+    hostname === "oaiusercontent.com" ||
+    hostname.endsWith(".oaiusercontent.com")
+  );
 }
 
-function readOptionalString(record: Record<string, unknown>, key: string): string | null {
+function readOptionalString(
+  record: Record<string, unknown>,
+  key: string,
+): string | null {
   const value = record[key];
 
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -62,7 +74,8 @@ function readAttachment(value: unknown): ChatgptAttachment | null {
 
   const rawDownloadUrl = readOptionalString(value, "download_url");
   const downloadUrl =
-    rawDownloadUrl != null && isAllowedChatgptAttachmentDownloadUrl(rawDownloadUrl)
+    rawDownloadUrl != null &&
+    isAllowedChatgptAttachmentDownloadUrl(rawDownloadUrl)
       ? rawDownloadUrl
       : null;
 
@@ -75,7 +88,9 @@ function readAttachment(value: unknown): ChatgptAttachment | null {
 }
 
 /** Reads `open_uploader` arguments. Drops attachments that have no ChatGPT file id. */
-export function readChatgptAttachments(toolInput: unknown): ChatgptAttachment[] {
+export function readChatgptAttachments(
+  toolInput: unknown,
+): ChatgptAttachment[] {
   if (!isRecord(toolInput) || !Array.isArray(toolInput.files)) {
     return [];
   }
@@ -100,7 +115,10 @@ export function readFreshDownloadUrl(value: unknown): string | null {
 
   const downloadUrl = readOptionalString(value, "downloadUrl");
 
-  if (downloadUrl == null || !isAllowedChatgptAttachmentDownloadUrl(downloadUrl)) {
+  if (
+    downloadUrl == null ||
+    !isAllowedChatgptAttachmentDownloadUrl(downloadUrl)
+  ) {
     return null;
   }
 
@@ -114,7 +132,9 @@ export async function downloadChatgptAttachment({
   fetchBytes,
 }: {
   attachment: ChatgptAttachment;
-  getFileDownloadUrl?: ((args: { fileId: string }) => Promise<unknown>) | undefined;
+  getFileDownloadUrl?:
+    | ((args: { fileId: string }) => Promise<unknown>)
+    | undefined;
   fetchBytes: (url: string) => Promise<ArrayBuffer | null>;
 }): Promise<ArrayBuffer | null> {
   async function download(url: string | null): Promise<ArrayBuffer | null> {
@@ -131,7 +151,9 @@ export async function downloadChatgptAttachment({
   if (supplied != null) return supplied;
   if (getFileDownloadUrl == null) return null;
   try {
-    const fresh = readFreshDownloadUrl(await getFileDownloadUrl({ fileId: attachment.fileId }));
+    const fresh = readFreshDownloadUrl(
+      await getFileDownloadUrl({ fileId: attachment.fileId }),
+    );
     return await download(fresh);
   } catch {
     return null;
@@ -171,7 +193,9 @@ function readErrorMessage(result: WidgetToolResult): string {
     (item) => item.type === "text" && typeof item.text === "string",
   );
 
-  return textItem?.text ?? "Something went wrong while uploading. Please try again.";
+  return (
+    textItem?.text ?? "Something went wrong while uploading. Please try again."
+  );
 }
 
 /**
@@ -188,11 +212,20 @@ export async function uploadBytesToVideoGen({
 }: {
   bytes: ArrayBuffer;
   displayName: string;
-  callTool: (name: string, args: Record<string, unknown>) => Promise<WidgetToolResult>;
-  putBytes: (uploadUrl: string, init: PresignedPutInit) => Promise<{ ok: boolean; status: number }>;
+  callTool: (
+    name: string,
+    args: Record<string, unknown>,
+  ) => Promise<WidgetToolResult>;
+  putBytes: (
+    uploadUrl: string,
+    init: PresignedPutInit,
+  ) => Promise<{ ok: boolean; status: number }>;
 }): Promise<UploadBytesResult> {
   if (bytes.byteLength === 0) {
-    return { ok: false, message: "The file was empty. Choose the photo again." };
+    return {
+      ok: false,
+      message: "The file was empty. Choose the photo again.",
+    };
   }
 
   const created = await callTool("create_file_upload", { displayName });
@@ -206,13 +239,19 @@ export async function uploadBytesToVideoGen({
   const fileId = readString(createdPayload, "fileId");
 
   if (uploadUrl == null || fileId == null) {
-    return { ok: false, message: "The upload could not be started. Please try again." };
+    return {
+      ok: false,
+      message: "The upload could not be started. Please try again.",
+    };
   }
 
   const putResponse = await putBytes(uploadUrl, { method: "PUT", body: bytes });
 
   if (!putResponse.ok) {
-    return { ok: false, message: `Upload failed (HTTP ${putResponse.status}). Please try again.` };
+    return {
+      ok: false,
+      message: `Upload failed (HTTP ${putResponse.status}). Please try again.`,
+    };
   }
 
   const ready = await callTool("get_file", { fileId, wait: true });
